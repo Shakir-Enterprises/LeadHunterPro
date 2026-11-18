@@ -24,8 +24,8 @@ Phase E5 adds multi-account sending + AI personalization:
   legacy single-account value). Every campaign's primary account is
   backfilled here at boot, so a campaign ALWAYS has at least one row.
 * ``campaign_sends.account_id`` — which account ACTUALLY sent that row
-  (0 = not sent yet / pre-E5 row; account-scoped queries fall back to the
-  campaign's primary for those legacy rows).
+  (0 = not sent yet / unknown pre-E5 sender). Sender snapshots preserve the
+  accepted send's identity independently of connected account records.
 * ``campaigns.ai_personalize`` — per-campaign flag: prepend an AI-written
   opening line built from the lead's VERIFIED dossier evidence.
 * ``campaign_hooks`` — the generated opening line per (campaign, lead),
@@ -40,6 +40,9 @@ scheduler.py so it can be tested with injected clocks.
 from __future__ import annotations
 
 import os
+import hashlib
+import json
+import re
 import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
@@ -57,8 +60,13 @@ CAMPAIGN_STATUSES = ("scheduled", "running", "paused", "completed")
 SEND_STATES = ("pending", "sent", "failed", "skipped")
 
 
-class CampaignStore:
+from app.campaigns.preparation_store import PreparationStoreMixin, ensure_preparation_schema
+
+
+class CampaignStore(PreparationStoreMixin):
     """SQLite persistence for campaigns and their send queue."""
+
+    supports_sender_provenance = True
 
     def __init__(self, db_path: str | None = None) -> None:
         if db_path is None:
@@ -67,6 +75,7 @@ class CampaignStore:
             )
         self._db_path = db_path
         self._init_db()
+        ensure_preparation_schema(self)
 
     def _conn(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._db_path)
@@ -190,6 +199,54 @@ class CampaignStore:
                     PRIMARY KEY (campaign_id, email, step)
                 )
             """)
+            draft_columns = {row[1] for row in conn.execute("PRAGMA table_info(campaign_drafts)")}
+            if "metadata" not in draft_columns:
+                conn.execute("ALTER TABLE campaign_drafts ADD COLUMN metadata TEXT NOT NULL DEFAULT '{}'")
+            subject_schema = """CREATE TABLE IF NOT EXISTS campaign_subjects (
+                campaign_id INTEGER NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
+                step INTEGER NOT NULL, subject TEXT NOT NULL COLLATE NOCASE,
+                template_variant_id TEXT NOT NULL DEFAULT '', lead_id TEXT NOT NULL DEFAULT '',
+                company_key TEXT NOT NULL COLLATE NOCASE, subject_key TEXT NOT NULL,
+                subject_pattern_id TEXT NOT NULL,
+                PRIMARY KEY (campaign_id,email,step), UNIQUE (campaign_id,company_key,subject_key))"""
+            conn.execute(subject_schema)
+            subject_columns = {row[1] for row in conn.execute("PRAGMA table_info(campaign_subjects)")}
+            if "company_key" not in subject_columns:
+                conn.execute("SAVEPOINT subject_pool_migration")
+                try:
+                    old_subjects = conn.execute(
+                        "SELECT campaign_id,email,step,subject,template_variant_id,lead_id FROM campaign_subjects"
+                    ).fetchall()
+                    conn.execute("ALTER TABLE campaign_subjects RENAME TO campaign_subjects_v6")
+                    conn.execute(subject_schema)
+                    conn.executemany(
+                        "INSERT INTO campaign_subjects "
+                        "(campaign_id,email,step,subject,template_variant_id,lead_id,company_key,subject_key,subject_pattern_id) "
+                        "VALUES (?,?,?,?,?,?,?,?,?)",
+                        [(*row, str(row[1]).rsplit("@", 1)[-1].casefold().removeprefix("www."),
+                          str(row[3]).casefold(), "legacy:" + str(row[4])) for row in old_subjects],
+                    )
+                    conn.execute("DROP TABLE campaign_subjects_v6")
+                    conn.execute("RELEASE subject_pool_migration")
+                except Exception:
+                    conn.execute("ROLLBACK TO subject_pool_migration")
+                    conn.execute("RELEASE subject_pool_migration")
+                    raise
+            conn.execute("""CREATE TABLE IF NOT EXISTS sent_emails (
+                send_id INTEGER PRIMARY KEY, campaign_id INTEGER NOT NULL,
+                email TEXT NOT NULL COLLATE NOCASE, lead_id TEXT NOT NULL,
+                step INTEGER NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL,
+                template_variant_id TEXT NOT NULL DEFAULT '', sent_at TEXT NOT NULL,
+                account_id INTEGER NOT NULL)""")
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS campaign_simulations (
+                    send_id INTEGER PRIMARY KEY,
+                    subject TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    simulated_at TEXT NOT NULL,
+                    account_id INTEGER NOT NULL
+                )
+            """)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS campaign_bounces (
                     campaign_id INTEGER NOT NULL,
@@ -253,6 +310,10 @@ class CampaignStore:
                 conn.execute("ALTER TABLE campaigns "
                              "ADD COLUMN early_resume_date TEXT NOT NULL DEFAULT ''")
             cols = [r[1] for r in conn.execute("PRAGMA table_info(campaign_sends)")]
+            if "template_variant_id" not in cols:
+                conn.execute("ALTER TABLE campaign_sends ADD COLUMN template_variant_id TEXT NOT NULL DEFAULT ''")
+            if "lead_id" not in cols:
+                conn.execute("ALTER TABLE campaign_sends ADD COLUMN lead_id TEXT NOT NULL DEFAULT ''")
             if "account_id" not in cols:
                 conn.execute("ALTER TABLE campaign_sends "
                              "ADD COLUMN account_id INTEGER NOT NULL DEFAULT 0")
@@ -288,12 +349,20 @@ class CampaignStore:
                     PRIMARY KEY (user_id, email)
                 )
             """)
+            # These are values captured by the sending transport, not links to
+            # mutable credentials. Legacy metadata stays explicitly weaker.
+            for table in ("campaign_sends", "sent_emails", "campaign_recipient_history"):
+                columns = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+                for column in ("sender_email", "sender_name", "sender_provider", "sender_source"):
+                    if column not in columns:
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
             conn.execute(
                 "INSERT OR IGNORE INTO campaign_recipient_history "
-                "(user_id, email, campaign_id, account_id, sent_at) "
+                "(user_id, email, campaign_id, account_id, sent_at, "
+                "sender_email, sender_name, sender_provider, sender_source) "
                 "SELECT c.user_id, lower(s.email), s.campaign_id, "
-                "CASE WHEN s.account_id > 0 THEN s.account_id ELSE c.account_id END, "
-                "s.sent_at FROM campaign_sends s "
+                "s.account_id, s.sent_at, s.sender_email, s.sender_name, "
+                "s.sender_provider, s.sender_source FROM campaign_sends s "
                 "JOIN campaigns c ON c.id = s.campaign_id "
                 "WHERE s.step = 0 AND s.state = 'sent' "
                 "ORDER BY s.sent_at, s.id"
@@ -322,6 +391,8 @@ class CampaignStore:
         EXTRA sending accounts beyond the primary (E5 multi-account); the
         primary always comes first and duplicates drop."""
         seen: list[str] = []
+        if len(followups or []) > 2:
+            raise ValueError("Maximum two follow-ups")
         seen_set: set[str] = set()
         for e in emails:
             clean = e.strip().lower()
@@ -446,9 +517,13 @@ class CampaignStore:
             return None
         rows = conn.execute(
             "SELECT s.id, s.email, s.step, s.state, s.subject, s.sent_at, "
-            "s.not_before, s.attempts, s.error, s.account_id, s.opened_at, "
-            "s.opened_count, cr.received_at "
+            "s.not_before, s.attempts, s.error, "
+            "CASE WHEN s.sent_at <> '' OR s.state = 'sent' THEN s.account_id "
+            "WHEN s.account_id > 0 THEN s.account_id ELSE c.account_id END AS account_id, "
+            "s.opened_at, s.opened_count, cr.received_at, s.template_variant_id, "
+            "s.sender_email, s.sender_name, s.sender_provider, s.sender_source "
             "FROM campaign_sends s "
+            "JOIN campaigns c ON c.id = s.campaign_id "
             "LEFT JOIN campaign_replies cr "
             "ON cr.campaign_id = s.campaign_id AND cr.email = s.email "
             "WHERE s.campaign_id = ? "
@@ -462,7 +537,9 @@ class CampaignStore:
              "subject": r[4], "sent_at": r[5] or "", "not_before": r[6] or "",
              "attempts": r[7], "error": r[8] or "", "account_id": r[9] or 0,
              "opened_at": r[10] or "", "opened_count": r[11] or 0,
-             "replied_at": r[12] or ""}
+              "replied_at": r[12] or "", "template_variant_id": r[13] or "",
+              "sender_email": r[14] or "", "sender_name": r[15] or "",
+              "sender_provider": r[16] or "", "sender_source": r[17] or ""}
             for r in rows
         ]
 
@@ -532,7 +609,7 @@ class CampaignStore:
 
     @staticmethod
     def _counts(conn: sqlite3.Connection,
-                campaign_ids: list[int]) -> dict[int, dict[str, int]]:
+                campaign_ids: list[int]) -> dict[int, dict[str, Any]]:
         if not campaign_ids:
             return {}
         marks = ",".join("?" * len(campaign_ids))
@@ -541,7 +618,7 @@ class CampaignStore:
             f"WHERE campaign_id IN ({marks}) GROUP BY campaign_id, state",
             campaign_ids,
         ).fetchall()
-        out: dict[int, dict[str, int]] = {}
+        out: dict[int, dict[str, Any]] = {}
         for cid, state, n in rows:
             out.setdefault(cid, _empty_counts())[state] = n
         for cid in campaign_ids:
@@ -560,10 +637,51 @@ class CampaignStore:
         ).fetchall()
         for cid, n in bounces:
             out.setdefault(cid, _empty_counts())["bounced"] = n
+
+        # Step-specific breakdown for Initial Outreach (step 0) vs Follow-ups (step > 0)
+        step_rows = conn.execute(
+            f"SELECT campaign_id, CASE WHEN step = 0 THEN 0 ELSE 1 END, state, COUNT(*) "
+            f"FROM campaign_sends WHERE campaign_id IN ({marks}) "
+            f"GROUP BY campaign_id, CASE WHEN step = 0 THEN 0 ELSE 1 END, state",
+            campaign_ids,
+        ).fetchall()
+        for cid, is_fu, state, n in step_rows:
+            counts = out.setdefault(cid, _empty_counts())
+            if is_fu == 0:
+                counts[f"step0_{state}"] = n
+            else:
+                counts[f"followup_{state}"] = counts.get(f"followup_{state}", 0) + n
+
+        for cid in campaign_ids:
+            counts = out.setdefault(cid, _empty_counts())
+            counts["step0_total"] = (counts.get("step0_sent", 0) +
+                                     counts.get("step0_pending", 0) +
+                                     counts.get("step0_failed", 0) +
+                                     counts.get("step0_skipped", 0))
+
+        # Follow-up step definitions count
+        fu_rows = conn.execute(
+            f"SELECT campaign_id, COUNT(*) FROM campaign_followups "
+            f"WHERE campaign_id IN ({marks}) GROUP BY campaign_id",
+            campaign_ids,
+        ).fetchall()
+        for cid, cnt in fu_rows:
+            out.setdefault(cid, _empty_counts())["followup_count"] = cnt
+
+        # Next pending follow-up time
+        next_rows = conn.execute(
+            f"SELECT campaign_id, MIN(not_before) FROM campaign_sends "
+            f"WHERE campaign_id IN ({marks}) AND state = 'pending' AND not_before != '' "
+            f"GROUP BY campaign_id",
+            campaign_ids,
+        ).fetchall()
+        for cid, min_nb in next_rows:
+            out.setdefault(cid, _empty_counts())["next_followup_at"] = min_nb or ""
+
         return out
 
     @staticmethod
-    def _row_to_campaign(r, counts: dict[str, int]) -> dict[str, Any]:
+    def _row_to_campaign(r, counts: dict[str, Any]) -> dict[str, Any]:
         return {
             "id": r[0], "user_id": r[1], "account_id": r[2], "name": r[3],
             "subject": r[4], "body": r[5], "status": r[6],
@@ -583,6 +701,17 @@ class CampaignStore:
             "skipped": counts.get("skipped", 0),
             "replied": counts.get("replied", 0),
             "bounced": counts.get("bounced", 0),
+            "step0_sent": counts.get("step0_sent", 0),
+            "step0_pending": counts.get("step0_pending", 0),
+            "step0_failed": counts.get("step0_failed", 0),
+            "step0_skipped": counts.get("step0_skipped", 0),
+            "step0_total": counts.get("step0_total", 0),
+            "followup_count": counts.get("followup_count", 0),
+            "followup_sent": counts.get("followup_sent", 0),
+            "followup_pending": counts.get("followup_pending", 0),
+            "followup_failed": counts.get("followup_failed", 0),
+            "followup_skipped": counts.get("followup_skipped", 0),
+            "next_followup_at": counts.get("next_followup_at", ""),
         }
 
     # -- Scheduler support ------------------------------------------------
@@ -1009,11 +1138,11 @@ class CampaignStore:
         conn = self._conn()
         rows = conn.execute(
             "SELECT s.id, s.email, s.step, s.sent_at, s.subject, "
-            "CASE WHEN s.account_id > 0 THEN s.account_id ELSE c.account_id END, "
-            "c.id, c.name, r.received_at, r.subject "
+            "s.account_id, c.id, c.name, r.received_at, r.subject, "
+            "s.sender_email, s.sender_name, s.sender_provider, s.sender_source "
             "FROM campaign_sends s JOIN campaigns c ON c.id = s.campaign_id "
             "LEFT JOIN campaign_replies r ON r.campaign_id = c.id AND r.email = s.email "
-            "WHERE c.user_id = ? AND s.state = 'sent' "
+            "WHERE c.user_id = ? AND (s.state = 'sent' OR s.sent_at <> '') "
             "ORDER BY s.sent_at DESC, s.id DESC LIMIT ? OFFSET ?",
             (user_id, int(limit), int(offset)),
         ).fetchall()
@@ -1023,7 +1152,9 @@ class CampaignStore:
              "sent_at": r[3] or "", "subject": r[4] or "",
              "account_id": r[5], "campaign_id": r[6],
              "campaign_name": r[7], "replied_at": r[8] or "",
-             "reply_subject": r[9] or ""}
+              "reply_subject": r[9] or "", "sender_email": r[10] or "",
+              "sender_name": r[11] or "", "sender_provider": r[12] or "",
+              "sender_source": r[13] or ""}
             for r in rows
         ]
 
@@ -1040,13 +1171,18 @@ class CampaignStore:
         try:
             scope = ""
             owner_args: list[Any] = [user_id]
-            account = "CASE WHEN s.account_id > 0 THEN s.account_id ELSE c.account_id END"
+            account = "s.account_id"
+            sender = "s.sender_email, s.sender_name, s.sender_provider, s.sender_source, "
             if view == "bounced":
                 source = (
                     "SELECT COALESCE(s.id, 0) AS send_id, b.email, 0 AS step, "
                     "b.bounced_at AS event_at, COALESCE(s.sent_at, '') AS sent_at, "
                     "COALESCE(s.subject, '') AS subject, "
-                    "CASE WHEN b.account_id > 0 THEN b.account_id ELSE c.account_id END AS account_id, "
+                    "CASE WHEN b.account_id > 0 THEN b.account_id ELSE COALESCE(s.account_id, 0) END AS account_id, "
+                    "CASE WHEN b.account_id = 0 OR b.account_id = s.account_id THEN COALESCE(s.sender_email, '') ELSE '' END AS sender_email, "
+                    "CASE WHEN b.account_id = 0 OR b.account_id = s.account_id THEN COALESCE(s.sender_name, '') ELSE '' END AS sender_name, "
+                    "CASE WHEN b.account_id = 0 OR b.account_id = s.account_id THEN COALESCE(s.sender_provider, '') ELSE '' END AS sender_provider, "
+                    "CASE WHEN b.account_id = 0 OR b.account_id = s.account_id THEN COALESCE(s.sender_source, '') ELSE '' END AS sender_source, "
                     "c.id AS campaign_id, c.name AS campaign_name, "
                     "'' AS replied_at, '' AS reply_subject, b.reason AS reason "
                     "FROM campaign_bounces b JOIN campaigns c ON c.id = b.campaign_id "
@@ -1057,7 +1193,7 @@ class CampaignStore:
             elif view == "replied":
                 source = (
                     "SELECT s.id AS send_id, s.email, s.step, r.received_at AS event_at, "
-                    "s.sent_at, s.subject, " + account + " AS account_id, "
+                    "s.sent_at, s.subject, " + account + " AS account_id, " + sender +
                     "c.id AS campaign_id, c.name AS campaign_name, "
                     "r.received_at AS replied_at, r.subject AS reply_subject, '' AS reason "
                     "FROM campaign_replies r JOIN campaigns c ON c.id = r.campaign_id "
@@ -1068,14 +1204,14 @@ class CampaignStore:
                 step_clause = "s.step > 0" if view == "followup" else "s.step = 0"
                 source = (
                     "SELECT s.id AS send_id, s.email, s.step, s.sent_at AS event_at, "
-                    "s.sent_at, s.subject, " + account + " AS account_id, "
+                    "s.sent_at, s.subject, " + account + " AS account_id, " + sender +
                     "c.id AS campaign_id, c.name AS campaign_name, "
                     "COALESCE(r.received_at, '') AS replied_at, "
                     "COALESCE(r.subject, '') AS reply_subject, '' AS reason "
                     "FROM campaign_sends s JOIN campaigns c ON c.id = s.campaign_id "
                     "LEFT JOIN campaign_replies r ON r.campaign_id = c.id AND r.email = s.email "
                     "WHERE c.user_id = ?" + scope +
-                    " AND s.state = 'sent' AND " + step_clause
+                    " AND (s.state = 'sent' OR s.sent_at <> '') AND " + step_clause
                 )
             # The campaign day and daily sending limit use Pakistan time.
             # Keep history filters and totals on that same calendar day.
@@ -1113,15 +1249,18 @@ class CampaignStore:
                 "GROUP BY " + local_day + " ORDER BY 1 DESC", args,
             ).fetchall()
             by_account = conn.execute(
-                "SELECT account_id, COUNT(*) FROM (" + filtered + ") "
-                "GROUP BY account_id ORDER BY 2 DESC", args,
+                "SELECT account_id, sender_email, sender_source, COUNT(*) FROM (" + filtered + ") "
+                "GROUP BY account_id, sender_email, sender_source ORDER BY 4 DESC", args,
             ).fetchall()
             return {
                 "rows": [dict(zip(cols, row, strict=True)) for row in rows],
                 "total": total,
                 "first_date": first_date or "",
                 "by_date": [{"date": day, "count": count} for day, count in by_date],
-                "by_account": [{"account_id": aid, "count": count} for aid, count in by_account],
+                "by_account": [
+                    {"account_id": aid, "sender_email": address, "sender_source": source, "count": count}
+                    for aid, address, source, count in by_account
+                ],
             }
         finally:
             conn.close()
@@ -1153,8 +1292,9 @@ class CampaignStore:
             campaign_id, email, campaign_name = anchor
             sends = conn.execute(
                 "SELECT s.id, s.step, s.state, s.subject, s.sent_at, s.not_before, "
-                "s.error, CASE WHEN s.account_id > 0 THEN s.account_id ELSE c.account_id END, "
-                "COALESCE(d.body, '') "
+                "s.error, CASE WHEN s.sent_at <> '' OR s.state = 'sent' THEN s.account_id "
+                "WHEN s.account_id > 0 THEN s.account_id ELSE c.account_id END, "
+                "COALESCE(d.body, ''), s.sender_email, s.sender_name, s.sender_provider, s.sender_source "
                 "FROM campaign_sends s JOIN campaigns c ON c.id = s.campaign_id "
                 "LEFT JOIN campaign_drafts d ON d.campaign_id = s.campaign_id "
                 "AND d.email = s.email AND d.step = s.step "
@@ -1176,7 +1316,9 @@ class CampaignStore:
                     {"send_id": r[0], "step": r[1], "state": r[2],
                      "subject": r[3] or "", "sent_at": r[4] or "",
                      "not_before": r[5] or "", "error": r[6] or "",
-                     "account_id": r[7], "body": r[8]}
+                     "account_id": r[7], "body": r[8], "sender_email": r[9] or "",
+                     "sender_name": r[10] or "", "sender_provider": r[11] or "",
+                     "sender_source": r[12] or ""}
                     for r in sends
                 ],
                 "reply": {"received_at": reply[0], "subject": reply[1]} if reply else None,
@@ -1189,8 +1331,7 @@ class CampaignStore:
         conn = self._conn()
         row = conn.execute(
             "SELECT s.email, s.sent_at, "
-            "CASE WHEN s.account_id > 0 THEN s.account_id ELSE c.account_id END, "
-            "r.received_at, r.subject "
+            "s.account_id, r.received_at, r.subject "
             "FROM campaign_sends s JOIN campaigns c ON c.id = s.campaign_id "
             "JOIN campaign_replies r ON r.campaign_id = c.id AND r.email = s.email "
             "WHERE s.id = ? AND c.user_id = ? AND s.state = 'sent'",
@@ -1234,8 +1375,7 @@ class CampaignStore:
         """Account that sent step 0, for keeping follow-ups on that account."""
         conn = self._conn()
         row = conn.execute(
-            "SELECT CASE WHEN s.account_id > 0 THEN s.account_id "
-            "ELSE c.account_id END FROM campaign_sends s "
+            "SELECT s.account_id FROM campaign_sends s "
             "JOIN campaigns c ON c.id = s.campaign_id "
             "WHERE s.campaign_id = ? AND lower(s.email) = ? "
             "AND s.step = 0 AND s.state = 'sent'",
@@ -1251,10 +1391,15 @@ class CampaignStore:
         """Queue one follow-up row (pending, gated by not_before). No-op when
         the address is delivery-excluded or the row already exists."""
         addr = email.strip().lower()
+        if step not in (1, 2):
+            return False
         conn = self._conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
             if self._delivery_excluded_in_conn(conn, [addr]):
+                conn.rollback()
+                return False
+            if conn.execute("SELECT 1 FROM campaign_replies WHERE campaign_id=? AND lower(email)=?", (campaign_id,addr)).fetchone():
                 conn.rollback()
                 return False
             cur = conn.execute(
@@ -1283,6 +1428,7 @@ class CampaignStore:
                      received_at: str, subject: str = "") -> bool:
         """Record a reply and CANCEL every pending follow-up for that lead
         (state 'skipped' — the ladder stops the moment they answer)."""
+        email = email.strip().lower()
         conn = self._conn()
         conn.execute(
             "INSERT OR IGNORE INTO campaign_replies "
@@ -1453,6 +1599,8 @@ class CampaignStore:
                         ai_signature: str | None = None,
                         ) -> bool:
         """Edit future sends atomically; preserve sent rows and their history."""
+        if followups is not None and len(followups) > 2:
+            raise ValueError("Maximum two follow-ups")
         conn = self._conn()
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -1475,7 +1623,7 @@ class CampaignStore:
                 if parsed.astimezone(timezone.utc) > datetime.now(timezone.utc):
                     new_status = "scheduled"
             conn.execute(
-                "UPDATE campaigns SET name = ?, subject = ?, body = ?, "
+                "UPDATE campaigns SET draft_revision=draft_revision+1, name = ?, subject = ?, body = ?, "
                 "account_id = ?, start_at = ?, status = ?, daily_limit = ?, "
                 "delay_min_s = ?, delay_max_s = ?, ai_personalize = ?, "
                 "ai_compose = ?, ai_signature = ?, "
@@ -1766,7 +1914,7 @@ class CampaignStore:
             return False
         for table in ("campaign_sends", "campaign_followups",
                       "campaign_replies", "campaign_accounts",
-                      "campaign_hooks", "campaign_bounces", "campaign_drafts"):
+                      "campaign_hooks", "campaign_bounces", "campaign_drafts", "campaign_subjects", "sent_emails"):
             conn.execute(f"DELETE FROM {table} WHERE campaign_id = ?",
                          (campaign_id,))
         conn.execute("DELETE FROM campaigns WHERE id = ?", (campaign_id,))
@@ -1776,58 +1924,258 @@ class CampaignStore:
 
     # -- Send outcomes ------------------------------------------------------
 
-    def mark_sent(self, send_id: int, *, subject: str, sent_at: str,
-                  account_id: int = 0, body: str = "") -> None:
+    def preserve_sender_metadata(self, user_id: str, account_id: int, *,
+                                 email: str, name: str = "", provider: str = "") -> None:
+        """Retain exact owned account metadata before credential deletion.
+
+        This does not prove the address used for an old send: its provenance
+        explicitly says account metadata at disconnect. Accepted-send snapshots
+        always take precedence, including if the account's address changed.
+        """
+        if int(account_id) <= 0 or not email.strip():
+            return
         conn = self._conn()
-        row = conn.execute(
-            "SELECT c.user_id, lower(s.email), s.campaign_id, s.step "
-            "FROM campaign_sends s JOIN campaigns c ON c.id=s.campaign_id "
-            "WHERE s.id=?", (send_id,),
-        ).fetchone()
-        conn.execute(
-            "UPDATE campaign_sends SET state = 'sent', subject = ?, "
-            "sent_at = ?, account_id = ?, error = '' WHERE id = ?",
-            (subject, sent_at, int(account_id), send_id),
-        )
-        if row is not None and body:
+        try:
+            with conn:
+                values = (email.strip(), name, provider, "account_metadata_at_disconnect")
+                conn.execute(
+                    "UPDATE campaign_sends SET sender_email=?, sender_name=?, sender_provider=?, sender_source=? "
+                    "WHERE account_id=? AND sender_email='' AND (state='sent' OR sent_at<>'') "
+                    "AND campaign_id IN (SELECT id FROM campaigns WHERE user_id=?)",
+                    (*values, int(account_id), user_id),
+                )
+                conn.execute(
+                    "UPDATE sent_emails SET sender_email=?, sender_name=?, sender_provider=?, sender_source=? "
+                    "WHERE account_id=? AND sender_email='' "
+                    "AND campaign_id IN (SELECT id FROM campaigns WHERE user_id=?)",
+                    (*values, int(account_id), user_id),
+                )
+                conn.execute(
+                    "UPDATE campaign_recipient_history SET sender_email=?, sender_name=?, sender_provider=?, sender_source=? "
+                    "WHERE user_id=? AND account_id=? AND sender_email='' "
+                    "AND EXISTS (SELECT 1 FROM campaign_sends s WHERE s.campaign_id=campaign_recipient_history.campaign_id "
+                    "AND lower(s.email)=lower(campaign_recipient_history.email) AND s.step=0 "
+                    "AND s.account_id=campaign_recipient_history.account_id AND s.sent_at=campaign_recipient_history.sent_at)",
+                    (*values, user_id, int(account_id)),
+                )
+        finally:
+            conn.close()
+
+    def mark_sent(self, send_id: int, *, subject: str, sent_at: str,
+                  account_id: int = 0, body: str = "", template_variant_id: str = "", lead_id: str = "",
+                  sender_email: str = "", sender_name: str = "", sender_provider: str = "") -> None:
+        """Record one accepted send atomically; a replay cannot rewrite history."""
+        conn = self._conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT c.user_id, lower(s.email), s.campaign_id, s.step, s.state, s.sent_at "
+                "FROM campaign_sends s JOIN campaigns c ON c.id=s.campaign_id "
+                "WHERE s.id=?", (send_id,),
+            ).fetchone()
+            if (row is None or row[4] == "sent" or row[5]
+                    or conn.execute("SELECT 1 FROM sent_emails WHERE send_id=?", (send_id,)).fetchone()):
+                return
+            identity = (sender_email.strip(), sender_name, sender_provider,
+                        "send_snapshot" if sender_email.strip() else "")
             conn.execute(
-                "INSERT OR IGNORE INTO campaign_drafts "
-                "(campaign_id, email, step, subject, body) VALUES (?, ?, ?, ?, ?)",
-                (row[2], row[1], row[3], subject, body),
+                "UPDATE campaign_sends SET state = 'sent', subject = ?, "
+                "sent_at = ?, account_id = ?, template_variant_id=?, lead_id=?, error = '', "
+                "sender_email=?, sender_name=?, sender_provider=?, sender_source=? WHERE id = ?",
+                (subject, sent_at, int(account_id), template_variant_id, lead_id or row[1], *identity, send_id),
             )
-        if row is not None and row[3] == 0:
             conn.execute(
-                "INSERT OR IGNORE INTO campaign_recipient_history "
-                "(user_id,email,campaign_id,account_id,sent_at) "
-                "VALUES (?,?,?,?,?)",
-                (row[0], row[1], row[2], int(account_id), sent_at),
+                "INSERT INTO sent_emails "
+                "(send_id,campaign_id,email,lead_id,step,subject,body,template_variant_id,sent_at,account_id, "
+                "sender_email,sender_name,sender_provider,sender_source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (send_id, row[2], row[1], lead_id or row[1], row[3], subject, body,
+                 template_variant_id, sent_at, int(account_id), *identity),
             )
-        conn.commit()
-        conn.close()
+            if body:
+                conn.execute(
+                    "INSERT OR IGNORE INTO campaign_drafts "
+                    "(campaign_id, email, step, subject, body) VALUES (?, ?, ?, ?, ?)",
+                    (row[2], row[1], row[3], subject, body),
+                )
+            if row[3] == 0:
+                conn.execute(
+                    "INSERT OR IGNORE INTO campaign_recipient_history "
+                    "(user_id,email,campaign_id,account_id,sent_at,sender_email,sender_name,sender_provider,sender_source) "
+                    "VALUES (?,?,?,?,?,?,?,?,?)",
+                    (row[0], row[1], row[2], int(account_id), sent_at, *identity),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def get_sent_message(self, campaign_id: int, user_id: str, email: str,
+                         step: int) -> dict[str, Any] | None:
+        """Read authentic predecessor content; never use a pending draft or preview."""
+        conn = self._conn()
+        try:
+            row = conn.execute("""
+                SELECT s.id,
+                    CASE WHEN COALESCE(e.body, '') <> '' THEN e.subject ELSE d.subject END,
+                    CASE WHEN COALESCE(e.body, '') <> '' THEN e.body ELSE d.body END,
+                    s.account_id,
+                    CASE WHEN COALESCE(e.body, '') <> '' THEN 'sent_emails' ELSE 'campaign_drafts' END
+                FROM campaign_sends s JOIN campaigns c ON c.id = s.campaign_id
+                LEFT JOIN sent_emails e ON e.send_id = s.id AND e.campaign_id = s.campaign_id
+                    AND lower(e.email) = lower(s.email) AND e.step = s.step
+                LEFT JOIN campaign_drafts d ON d.campaign_id = s.campaign_id
+                    AND lower(d.email) = lower(s.email) AND d.step = s.step
+                WHERE c.id = ? AND c.user_id = ? AND lower(s.email) = ?
+                    AND s.step = ? AND s.state = 'sent'
+                    AND (COALESCE(e.body, '') <> '' OR COALESCE(d.body, '') <> '')
+            """, (campaign_id, user_id, email.strip().lower(), step)).fetchone()
+            return dict(zip(['send_id', 'subject', 'body', 'account_id', 'source'], row)) if row else None
+        finally:
+            conn.close()
 
     # -- AI opening lines (Phase E5) ---------------------------------------
 
     def get_draft(self, campaign_id: int, email: str,
-                  step: int) -> dict[str, str] | None:
+                  step: int, *, include_metadata: bool = False) -> dict[str, Any] | None:
         conn = self._conn()
         row = conn.execute(
-            "SELECT subject, body FROM campaign_drafts WHERE "
+            "SELECT subject, body, metadata FROM campaign_drafts WHERE "
             "campaign_id = ? AND email = ? AND step = ?",
             (campaign_id, email, step),
         ).fetchone()
         conn.close()
-        return {"subject": row[0], "body": row[1]} if row else None
+        if not row:
+            return None
+        result = {"subject": row[0], "body": row[1]}
+        if include_metadata:
+            try:
+                metadata = json.loads(row[2] or "{}")
+                result["metadata"] = metadata if isinstance(metadata, dict) else {}
+            except (TypeError, ValueError):
+                result["metadata"] = {}
+        return result
 
     def set_draft(self, campaign_id: int, email: str, step: int,
-                  subject: str, body: str) -> None:
+                  subject: str, body: str, *, metadata: dict | None = None) -> None:
         conn = self._conn()
         conn.execute(
-            "INSERT OR IGNORE INTO campaign_drafts "
-            "(campaign_id, email, step, subject, body) VALUES (?, ?, ?, ?, ?)",
-            (campaign_id, email, step, subject, body),
+            "INSERT INTO campaign_drafts "
+            "(campaign_id, email, step, subject, body, metadata) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(campaign_id,email,step) DO UPDATE SET subject=excluded.subject, "
+            "body=excluded.body, metadata=excluded.metadata WHERE NOT EXISTS "
+            "(SELECT 1 FROM campaign_sends s WHERE s.campaign_id=excluded.campaign_id "
+            "AND lower(s.email)=lower(excluded.email) AND s.step=excluded.step AND s.state='sent')",
+            (campaign_id, email, step, subject, body, json.dumps(metadata or {}, sort_keys=True)),
+        )
+        if metadata and metadata.get("template_variant_id"):
+            conn.execute("UPDATE campaign_sends SET template_variant_id=?,lead_id=? WHERE campaign_id=? AND lower(email)=? AND step=? AND state<>'sent'",
+                (metadata["template_variant_id"], metadata.get("lead_id") or email, campaign_id,email.lower(),step))
+        conn.commit()
+        conn.close()
+
+    def record_simulation(self, send_id: int, *, subject: str, body: str,
+                          simulated_at: str, account_id: int) -> None:
+        """A preview is stored separately; send status and live history stay pending."""
+        conn = self._conn()
+        conn.execute(
+            "INSERT INTO campaign_simulations VALUES (?,?,?,?,?) "
+            "ON CONFLICT(send_id) DO UPDATE SET subject=excluded.subject, body=excluded.body, "
+            "simulated_at=excluded.simulated_at, account_id=excluded.account_id",
+            (send_id, subject, body, simulated_at, account_id),
         )
         conn.commit()
         conn.close()
+
+    def get_simulation(self, send_id: int) -> dict | None:
+        conn = self._conn()
+        row = conn.execute(
+            "SELECT subject,body,simulated_at,account_id FROM campaign_simulations WHERE send_id=?",
+            (send_id,),
+        ).fetchone()
+        conn.close()
+        return dict(zip(["subject", "body", "simulated_at", "account_id"], row)) if row else None
+
+    def reserve_subject(self, campaign_id: int, email: str, step: int, base_subject: str,
+                        *, template_variant_id: str = "", lead_id: str = "",
+                        company_key: str = "", choices: list[dict] | None = None,
+                        pattern_cap: int = 1) -> str:
+        """Compatibility wrapper; exhaustion never creates a numbered subject."""
+        choices = choices or [{"subject": base_subject, "template_variant_id": template_variant_id,
+                              "subject_pattern_id": template_variant_id or
+                              "custom:" + hashlib.sha256(base_subject.casefold().encode()).hexdigest()[:16]}]
+        return self.reserve_template_subject(campaign_id, email, step, choices,
+            company_key=company_key or email.rsplit("@", 1)[-1], lead_id=lead_id,
+            pattern_cap=pattern_cap)["subject"]
+
+    def reserve_template_subject(self, campaign_id: int, email: str, step: int, choices: list[dict],
+                                 *, company_key: str, lead_id: str = "", pattern_cap: int = 1) -> dict:
+        """Atomically reserve an approved pattern within this campaign/company."""
+        email = email.strip().lower()
+        company_key = company_key.strip().casefold().removeprefix("www.")
+        if not company_key or not choices or pattern_cap < 1:
+            raise ValueError("Company, approved subject choices and a positive pattern cap are required")
+        candidates = []
+        for choice in choices:
+            subject = str(choice.get("subject", "")).strip()
+            pattern = str(choice.get("subject_pattern_id", "")).strip()
+            if not subject or not pattern or "\n" in subject or "\r" in subject or re.search(r"\(\d+\)\s*$", subject):
+                raise ValueError("Invalid approved subject pattern")
+            candidates.append({"subject": subject, "subject_pattern_id": pattern,
+                               "template_variant_id": str(choice.get("template_variant_id", ""))})
+        conn = self._conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT subject,subject_pattern_id,template_variant_id,company_key FROM campaign_subjects "
+                "WHERE campaign_id=? AND email=? AND step=?", (campaign_id,email,step),
+            ).fetchone()
+            if existing and existing[3].casefold() == company_key:
+                previous = next((choice for choice in candidates if
+                    (choice["subject"], choice["subject_pattern_id"], choice["template_variant_id"]) == existing[:3]), None)
+                if previous:
+                    candidates.remove(previous)
+                    candidates.insert(0, previous)
+            legacy_rows = conn.execute(
+                "SELECT s.subject,s.email,p.company_key FROM campaign_sends s "
+                "LEFT JOIN campaign_subjects p ON p.campaign_id=s.campaign_id AND p.email=s.email AND p.step=s.step "
+                "WHERE s.campaign_id=? AND s.state='sent' AND NOT (lower(s.email)=? AND s.step=?)",
+                (campaign_id,email,step),
+            ).fetchall()
+            legacy_subjects = {str(row[0]).casefold() for row in legacy_rows
+                               if str(row[2] or str(row[1]).rsplit("@", 1)[-1]).casefold().removeprefix("www.") == company_key}
+            selected = None
+            for candidate in candidates:
+                subject_key = candidate["subject"].casefold()
+                collision = subject_key in legacy_subjects or conn.execute(
+                    "SELECT 1 FROM campaign_subjects WHERE campaign_id=? AND company_key=? AND subject_key=? "
+                    "AND NOT (email=? AND step=?)",
+                    (campaign_id,company_key,subject_key,email,step),
+                ).fetchone()
+                used = conn.execute(
+                    "SELECT COUNT(*) FROM campaign_subjects WHERE campaign_id=? AND company_key=? "
+                    "AND subject_pattern_id=? AND NOT (email=? AND step=?)",
+                    (campaign_id,company_key,candidate["subject_pattern_id"],email,step),
+                ).fetchone()[0]
+                if not collision and used < pattern_cap:
+                    selected = candidate
+                    break
+            if selected is None:
+                raise ValueError("Subject pool exhausted for this company; no unused approved pattern is available")
+            conn.execute(
+                "INSERT INTO campaign_subjects "
+                "(campaign_id,email,step,subject,template_variant_id,lead_id,company_key,subject_key,subject_pattern_id) "
+                "VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(campaign_id,email,step) DO UPDATE SET "
+                "subject=excluded.subject,template_variant_id=excluded.template_variant_id,lead_id=excluded.lead_id,"
+                "company_key=excluded.company_key,subject_key=excluded.subject_key,subject_pattern_id=excluded.subject_pattern_id",
+                (campaign_id,email,step,selected["subject"],selected["template_variant_id"],lead_id or email,
+                 company_key,selected["subject"].casefold(),selected["subject_pattern_id"]),
+            )
+            conn.commit()
+            return {**selected, "company_key": company_key, "lead_id": lead_id or email}
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def get_hook(self, campaign_id: int, email: str) -> str | None:
         """The cached AI opening line for one lead. None = never generated
@@ -1896,11 +2244,75 @@ class CampaignStore:
         conn.close()
         return False
 
+    def retry_failed(self, campaign_id: int, user_id: str, *, send_id: int | None = None) -> int:
+        """Reset failed sends back to 'pending' with attempts=0 so the scheduler tries them again.
+        If the campaign was 'completed', restore it to 'running'."""
+        conn = self._conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            owns = conn.execute("SELECT status FROM campaigns WHERE id = ? AND user_id = ?", (campaign_id, user_id)).fetchone()
+            if owns is None:
+                conn.rollback()
+                return 0
+            if send_id is not None:
+                cur = conn.execute(
+                    "UPDATE campaign_sends SET state = 'pending', attempts = 0, error = '' "
+                    "WHERE campaign_id = ? AND id = ? AND state = 'failed'",
+                    (campaign_id, send_id),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE campaign_sends SET state = 'pending', attempts = 0, error = '' "
+                    "WHERE campaign_id = ? AND state = 'failed'",
+                    (campaign_id,),
+                )
+            count = cur.rowcount
+            if count > 0 and owns[0] == "completed":
+                conn.execute(
+                    "UPDATE campaigns SET status = 'running', paused_reason = '', updated_at = ? WHERE id = ?",
+                    (_now(), campaign_id),
+                )
+            conn.commit()
+            return count
+        finally:
+            conn.close()
 
-def _empty_counts() -> dict[str, int]:
+    def retry_all_failed(self, user_id: str) -> int:
+        """Reset all failed sends across all user campaigns back to 'pending',
+        and reactivate any completed campaigns that now have pending sends."""
+        conn = self._conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "UPDATE campaign_sends SET state = 'pending', attempts = 0, error = '' "
+                "WHERE state = 'failed' AND campaign_id IN (SELECT id FROM campaigns WHERE user_id = ?)",
+                (user_id,),
+            )
+            count = cur.rowcount
+            if count > 0:
+                conn.execute(
+                    "UPDATE campaigns SET status = 'running', paused_reason = '', updated_at = ? "
+                    "WHERE user_id = ? AND status = 'completed' AND EXISTS "
+                    "(SELECT 1 FROM campaign_sends WHERE campaign_id = campaigns.id AND state = 'pending')",
+                    (_now(), user_id),
+                )
+            conn.commit()
+            return count
+        finally:
+            conn.close()
+
+
+def _empty_counts() -> dict[str, Any]:
     """The zeroed progress shape for _counts' setdefault calls."""
-    return {"pending": 0, "sent": 0, "failed": 0, "skipped": 0,
-            "replied": 0, "bounced": 0}
+    return {
+        "pending": 0, "sent": 0, "failed": 0, "skipped": 0,
+        "replied": 0, "bounced": 0,
+        "step0_sent": 0, "step0_pending": 0, "step0_failed": 0, "step0_skipped": 0,
+        "step0_total": 0,
+        "followup_count": 0,
+        "followup_sent": 0, "followup_pending": 0, "followup_failed": 0, "followup_skipped": 0,
+        "next_followup_at": "",
+    }
 
 
 # Module-level singleton (the deps._user_store pattern — tests override it).

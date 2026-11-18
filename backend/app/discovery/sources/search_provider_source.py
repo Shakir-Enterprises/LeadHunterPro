@@ -61,15 +61,43 @@ async def _search_then_close(
                     pass
 
 
+async def _search_concurrent_then_close(
+    manager: SearchProviderManager,
+    queries: list[SearchQuery],
+    providers: list[Any],
+) -> list[SearchResponse]:
+    """Run multiple searches concurrently and close provider sessions in the SAME loop."""
+    try:
+        return await asyncio.gather(*(manager.search(q) for q in queries))
+    finally:
+        for provider in providers:
+            close = getattr(provider, "close", None)
+            if close:
+                try:
+                    await close()
+                except Exception:  # noqa: BLE001 — closing is best-effort
+                    pass
+
+
 def _to_companies(response: Any, dork: str = "") -> list[dict[str, Any]]:
     """Convert one provider response to company dicts for downstream use.
 
     ``dork`` (Inc 2) stamps the producing web-angle template on every record
     (``_discovery_dork``) so a WORKING lead is credited back to its angle in
     the Phase G yield loop — empty for the default keyword query.
+    Direct emails in search result snippets are extracted to avoid redundant crawling.
     """
+    from app.email.email_cleaner import EMAIL_CLEAN_PATTERN, clean_emails, is_acceptable_email
+
     companies: list[dict[str, Any]] = []
     for result in response.results:
+        raw_text = f"{result.title or ''} {result.snippet or ''}"
+        found = [
+            e.lower() for e in EMAIL_CLEAN_PATTERN.findall(raw_text)
+            if is_acceptable_email(e)
+        ]
+        direct_emails = clean_emails(found) if found else []
+
         companies.append(
             {
                 "company_name": result.title,
@@ -95,6 +123,8 @@ def _to_companies(response: Any, dork: str = "") -> list[dict[str, Any]]:
                 "discovery_reason": "",
                 # Inc 2 — web-angle attribution (Phase G yield loop).
                 "_discovery_dork": dork,
+                # Fast direct SERP snippet emails
+                "direct_emails": direct_emails,
             }
         )
     return companies
@@ -130,6 +160,16 @@ class SearchProviderSource(BaseSource):
     #: angles. Discovery passes are produced by ONE thread, so an int cursor
     #: needs no lock.
     _angle_cursor = 0
+    _public_cursor: int | None = None
+
+    _PUBLIC_CONTACT_TEMPLATES: tuple[str, ...] = (
+        '"{industry}" "{location}" email OR contact "@"',
+        '"{industry}" "{location}" "contact us" "@"',
+        '"{industry}" "{location}" "bids@" OR "estimating@"',
+        '"{industry}" "{location}" directory email "@"',
+        '"{industry}" "{location}" "office@" OR "info@"',
+        '"{industry}" "{location}" "sales@" OR "project@"',
+    )
 
     def __init__(self, candidate_store: Any | None = None,
                  yield_store: Any | None = None) -> None:
@@ -241,6 +281,42 @@ class SearchProviderSource(BaseSource):
                         "web_angle_results": len(angle_companies),
                     }
 
+        # ------------------------------------------------------------------
+        # Public contact sources lane: rotate 2 concurrent queries per pass
+        # when _public_cursor is configured.
+        # ------------------------------------------------------------------
+        public_meta: dict[str, Any] = {}
+        if (
+            SearchProviderSource._public_cursor is not None
+            and len(self._PUBLIC_CONTACT_TEMPLATES) >= 2
+        ):
+            idx1 = SearchProviderSource._public_cursor % len(self._PUBLIC_CONTACT_TEMPLATES)
+            idx2 = (SearchProviderSource._public_cursor + 1) % len(self._PUBLIC_CONTACT_TEMPLATES)
+            SearchProviderSource._public_cursor = (
+                SearchProviderSource._public_cursor + 2
+            ) % len(self._PUBLIC_CONTACT_TEMPLATES)
+            t1 = self._PUBLIC_CONTACT_TEMPLATES[idx1]
+            t2 = self._PUBLIC_CONTACT_TEMPLATES[idx2]
+            public_query_texts = [
+                t.replace("{industry}", industry).replace("{location}", location)
+                for t in (t1, t2)
+            ]
+            pub_queries = [
+                SearchQuery(keywords=qt, num_results=limit * 2)
+                for qt in public_query_texts
+            ]
+            try:
+                pub_responses = asyncio.run(
+                    _search_concurrent_then_close(self._manager, pub_queries, enabled)
+                )
+                for resp, qt in zip(pub_responses, public_query_texts):
+                    if resp and getattr(resp, "results", None):
+                        pub_companies = _to_companies(resp, dork=qt)
+                        companies.extend(pub_companies)
+                public_meta["public_contact_sources"] = public_query_texts
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("SearchProviderSource: public sources exception: %s", exc)
+
         if not companies:
             reason = response.error or "no_results"
             logger.debug("SearchProviderSource: no results — %s", reason)
@@ -249,6 +325,7 @@ class SearchProviderSource(BaseSource):
                 "status": response.status,
                 "error": reason,
                 "provider": response.provider,
+                **public_meta,
             }
 
         return SourceStatus.SUCCESS, companies, {
@@ -259,6 +336,7 @@ class SearchProviderSource(BaseSource):
             "latency_ms": response.latency_ms,
             "error": response.error or "",
             **angle_meta,
+            **public_meta,
         }
 
     def _search_once(self, query_text: str, limit: int,

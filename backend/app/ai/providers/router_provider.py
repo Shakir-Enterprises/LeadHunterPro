@@ -31,6 +31,7 @@ import logging
 import openai
 
 from app.ai.base import BaseAIProvider
+from app.ai.deadline_transport import deadline_client
 from app.ai.providers.registry import register_ai_provider
 from app.core.config import settings
 
@@ -60,6 +61,8 @@ class RouterProvider(BaseAIProvider):
             # timeout a congested provider fails a stage fast instead of
             # blocking the whole run (stage try/except handles the failure).
             timeout=settings.AI_TIMEOUT_S,
+            max_retries=0,
+            http_client=deadline_client(settings.AI_TIMEOUT_S),
         )
         self._model = model if model else settings.AI_MODEL
         logger.debug(
@@ -98,4 +101,6 @@ class RouterProvider(BaseAIProvider):
             model=self._model,
             messages=[{"role": "user", "content": prompt}],
         )
+        if response.choices[0].finish_reason == "length":
+            raise ValueError("AI response was truncated")
         return response.choices[0].message.content or ""

@@ -151,20 +151,12 @@ def domain_delivers_email(
 # Search + fetch helpers
 # ---------------------------------------------------------------------------
 
-def _format_search_results(results: list[dict[str, str]], max_results: int = 8) -> str:
-    """Format search results for prompt injection."""
-    if not results:
-        return "(no search results available)"
-    lines = []
-    for r in results[:max_results]:
-        title = r.get("title", "")
-        url = r.get("url", "")
-        snippet = r.get("snippet", "")
-        lines.append(f"- [{title}]({url}): {snippet}")
-    return "\n".join(lines)
+def _format_search_results(results: list[dict[str, str]], max_results: int = 4) -> str:
+    from app.lead_research.grounding import format_search_sources
+    return format_search_sources(results, max_results)
 
 
-def _truncate_html(html: str, max_chars: int = 8000) -> str:
+def _truncate_html(html: str, max_chars: int = 2500) -> str:
     """Rough truncation of HTML content — strip tags for prompt."""
     # Remove script/style blocks
     cleaned = re.sub(r"<(script|style)[^>]*>.*?</\1>", "", html, flags=re.DOTALL | re.IGNORECASE)
@@ -296,6 +288,7 @@ def _dict_to_evidence(d: dict[str, Any]) -> AIEvidence:
         source_type=d.get("source_type", ""),
         confidence=d.get("confidence", "unverified"),
         source_note=d.get("source_note", ""),
+        source_quote=d.get("source_quote", ""),
     )
 
 
@@ -318,19 +311,22 @@ class CompanyResearcher:
         fetch_page: FetchPageFn | None = None,
         refine_domain: RefineDomainFn | None = None,
         linkedin_extract: Callable[[str], str] | None = None,
+        page_extract: Callable[[list[str]], dict[str, str]] | None = None,
     ) -> None:
         self._ai_ask = ai_ask
+        self._injected_ai_ask = ai_ask
         self._search = search
         self._fetch_page = fetch_page
         self._refine_domain = refine_domain
         self._linkedin_extract = linkedin_extract
+        self._page_extract = page_extract
 
     # -- seam defaults (lazy — avoid import at module level) ----
 
     def _get_ai_ask(self) -> AIAskFn:
         if self._ai_ask is None:
-            from app.ai.gateway import AIGateway
-            self._ai_ask = AIGateway().ask
+            from app.ai.structured import JSONAsk
+            self._ai_ask = JSONAsk()
         return self._ai_ask
 
     def _get_deep_ai_ask(self) -> AIAskFn:
@@ -340,10 +336,10 @@ class CompanyResearcher:
         research runs on its own rate limit, parallel to the main pipeline.
         When a test injects ``ai_ask``, that fake is reused (no network).
         """
-        if self._ai_ask is not None:
-            return self._ai_ask
-        from app.ai.gateway import make_ai_ask
-        return make_ai_ask()
+        if self._injected_ai_ask is not None:
+            return self._injected_ai_ask
+        from app.ai.structured import JSONAsk
+        return JSONAsk(lane="deep")
 
     def _get_search(self) -> SearchFn:
         if self._search is not None:
@@ -359,19 +355,8 @@ class CompanyResearcher:
     def _get_fetch_page(self) -> FetchPageFn:
         if self._fetch_page is not None:
             return self._fetch_page
-        # Fallback: try httpx
-        try:
-            import httpx
-
-            def _fetch(url: str) -> Any:
-                resp = httpx.get(url, timeout=15, follow_redirects=True, headers={
-                    "User-Agent": "LeadHunterPro/1.0 (research bot)"
-                })
-                return type("PageFetch", (), {"ok": resp.is_success, "html": resp.text})()
-
-            return _fetch
-        except Exception:
-            return lambda url: type("FailFetch", (), {"ok": False, "html": ""})()
+        from app.lead_research.public_fetch import fetch_public_page
+        return fetch_public_page
 
     def _get_refine_domain(self) -> RefineDomainFn:
         if self._refine_domain is not None:
@@ -397,7 +382,132 @@ class CompanyResearcher:
             logger.debug("LinkedIn extract seam unavailable", exc_info=True)
         return lambda url: ""
 
+    def _get_page_extract(self, search_fn: SearchFn) -> Callable[[list[str]], dict[str, str]]:
+        """Reuse the configured provider's extraction capability for unreadable pages."""
+        if self._page_extract is not None:
+            return self._page_extract
+        extract = getattr(search_fn, "extract_many", None)
+        if not callable(extract):
+            return lambda urls: {}
+
+        def read(urls: list[str]) -> dict[str, str]:
+            from app.lead_research.public_fetch import public_destination
+            checked = []
+            for url in urls:
+                try:
+                    public_destination(url)
+                    checked.append(url)
+                except (OSError, ValueError):
+                    continue
+            if not checked:
+                return {}
+            results = extract(checked, max_length=30000)
+            public = {}
+            for url, text in (results or {}).items():
+                try:
+                    public_destination(url)
+                    public[url] = text
+                except (OSError, ValueError):
+                    continue
+            return public
+        return read
+
+    def _service_source_fallback(self, content: str, domain: str, search_fn: SearchFn,
+                                 search_results: list[dict[str, str]], email: str = "") -> str:
+        """Read at most three observed own-site routes when useful excerpts are absent."""
+        from urllib.parse import urlsplit
+        from app.lead_research.grounding import canonical_url, source_blocks
+
+        from app.lead_research.service_facts import source_company_name, source_service_facts, verified_site_domains
+        sources = source_blocks(content)
+        name = source_company_name(content, sources, domain, email)
+        if source_service_facts(content, sources, name, verified_site_domains(name, sources, domain, email)):
+            return content
+        host = domain.casefold().removeprefix("www.")
+        urls = list(sources)
+        urls.extend(result.get("url", "") for result in search_results)
+        urls.append(f"https://{domain}")
+        urls = list(dict.fromkeys(canonical_url(url) for url in urls
+            if canonical_url(url) and (urlsplit(url).hostname or "").casefold().removeprefix("www.") == host))
+        def priority(url):
+            path = urlsplit(url).path.casefold()
+            return (0 if any(term in path for term in ("service", "what-we-do", "expertise")) else
+                    1 if path == "/" else 2 if any(term in path for term in ("about", "company")) else 3)
+        urls = sorted(urls, key=priority)[:3]
+        try:
+            extracted = self._get_page_extract(search_fn)(urls)
+        except Exception:
+            logger.debug("Company page extraction unavailable for %s", domain, exc_info=True)
+            return content
+        chunks = []
+        for url, text in list((extracted or {}).items())[:3]:
+            if canonical_url(url) and isinstance(text, str) and text.strip():
+                chunks.append(labeled_page_block(url, text[:30000], max_chars=6000))
+        if not chunks:
+            return content
+        # Extraction adds readable evidence, including exact service headings,
+        # without replacing a previous direct read or inventing a source URL.
+        return ("" if content == "(website not reachable)" else content) + "".join(chunks)
+
     # -- public API ----
+
+    def _public_profile_fallback(self, content: str, domain: str, search_fn: SearchFn,
+                                 search_results: list[dict[str, str]], email: str = "") -> str:
+        """Read two observed public profiles if company pages supply no service fact."""
+        from urllib.parse import urlsplit
+        from app.lead_research.grounding import canonical_url, source_blocks
+        from app.lead_research.profile_facts import public_profile_host, source_profile_name
+        from app.lead_research.service_facts import source_company_name, source_service_facts, verified_site_domains
+        sources = source_blocks(content)
+        name = source_company_name(content, sources, domain, email)
+        if source_profile_name(content, sources, domain) or source_service_facts(
+                content, sources, name, verified_site_domains(name, sources, domain, email)):
+            return content
+        urls = []
+        for row in search_results:
+            url = canonical_url(row.get("url", ""))
+            host = (urlsplit(url).hostname or "").casefold()
+            # The existing LinkedIn lane keeps its own configuration gate.
+            if url and public_profile_host(url) and not (host == "linkedin.com" or host.endswith(".linkedin.com")):
+                if url not in sources and url not in urls:
+                    urls.append(url)
+        if not urls:
+            return content
+        try:
+            extracted = self._get_page_extract(search_fn)(urls[:2])
+        except Exception:
+            logger.debug("Public company profile extraction unavailable for %s", domain, exc_info=True)
+            return content
+        chunks = [labeled_page_block(url, text[:30000], max_chars=6000)
+                  for url, text in list((extracted or {}).items())[:2]
+                  if canonical_url(url) and public_profile_host(url) and isinstance(text, str) and text.strip()]
+        return ("" if content == "(website not reachable)" else content) + "".join(chunks) if chunks else content
+
+    def _gather_contact_profiles(self, content: str, domain: str, search_results: list[dict[str, str]]) -> str:
+        """Read at most two observed public business profiles, without new searches."""
+        from app.lead_research.contact_sources import linked_profiles, page_blocks, profile_url, host
+        from app.lead_research.grounding import canonical_url
+        seen = {url for url, _ in page_blocks(content)}
+        linked = linked_profiles(content, domain)
+        candidates = linked + [row.get("url", "") for row in search_results]
+        urls = list(dict.fromkeys(profile_url(url) for url in candidates if isinstance(url, str)
+                    and profile_url(url) and canonical_url(url) not in seen
+                    and host(url) != "linkedin.com"))[:2]
+        if not urls:
+            return content
+        fetch = self._get_fetch_page()
+        def read(url):
+            try:
+                page = fetch(url)
+                final = getattr(page, "url", "") or url
+                if getattr(page, "ok", False) and isinstance(final, str) and profile_url(final):
+                    return labeled_page_block(final, getattr(page, "html", ""), requested_url=url)
+            except Exception:
+                logger.debug("Public contact profile read failed: %s", url, exc_info=True)
+            return ""
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            chunks = list(pool.map(read, urls))
+        return ("" if content == "(website not reachable)" else content) + "".join(chunks) if any(chunks) else content
 
     def research(
         self, email: str, domain: str, *, trade: str = "", location: str = "",
@@ -429,6 +539,8 @@ class CompanyResearcher:
 
         if site_content is None:
             site_content = self._gather_site(self._get_fetch_page(), refined_domain)
+        site_content = self._service_source_fallback(site_content, refined_domain, search_fn, search_results, email)
+        site_content = self._public_profile_fallback(site_content, refined_domain, search_fn, search_results, email)
 
         # LinkedIn company activity lane (additive, config-gated): the public
         # LinkedIn company page surfaced in search results is extracted +
@@ -438,11 +550,18 @@ class CompanyResearcher:
         if linkedin_lane_enabled() and search_results:
             li_url = find_linkedin_company_url(search_results)
             if li_url:
-                li_block = linkedin_block(li_url, self._get_linkedin_extract(), max_chars=4000)
+                li_block = linkedin_block(li_url, self._get_linkedin_extract(), max_chars=3000)
                 if li_block:
                     site_content += li_block
 
+        site_content = self._gather_contact_profiles(site_content, refined_domain, search_results)
+        from app.lead_research.contact_capture import remember_pages
+        remember_pages(site_content)
+
         # Build prompt
+        from app.lead_research.company_emails import company_emails
+        contacts = company_emails(site_content, refined_domain, email)
+
         prompt = company_research_prompt(
             email=email,
             refined_domain=refined_domain,
@@ -454,32 +573,20 @@ class CompanyResearcher:
 
         # Call AI
         ai_fn = self._get_ai_ask()
+        error_fact = None
         try:
-            raw = ai_fn(prompt)
+            from app.lead_research.research_json import research_response
+            raw = research_response(ai_fn, prompt, "company")
         except Exception as exc:
             logger.error("AI call failed for %s: %s", email, exc)
-            return CompanyProfile(
-                name="",
-                website=f"https://{refined_domain}",
-                facts=[AIEvidence(
-                    claim=f"AI call failed: {exc}",
-                    source_url="",
-                    confidence="unverified",
-                )],
-            )
+            raw = ""
+            error_fact = AIEvidence(claim=f"AI call failed: {exc}", confidence="unverified")
 
         # Parse
         data = _parse_ai_json(raw)
         if not data:
-            return CompanyProfile(
-                name="",
-                website=f"https://{refined_domain}",
-                facts=[AIEvidence(
-                    claim="AI returned unparseable response",
-                    source_url="",
-                    confidence="unverified",
-                )],
-            )
+            error_fact = error_fact or AIEvidence(claim="AI returned unparseable response", confidence="unverified")
+            data = {"facts": [error_fact.to_dict()]}
 
         facts = [_dict_to_evidence(f) for f in data.get("facts", []) if isinstance(f, dict)]
 
@@ -495,7 +602,39 @@ class CompanyResearcher:
         site_unreadable = (
             not site_content or "(website not reachable)" in site_content
         )
-        has_cited_fact = any(f.source_url for f in facts)
+        from app.lead_research.grounding import ground_evidence, identity_supported, source_blocks
+        sources = source_blocks(site_content)
+        for url, snippet in source_blocks(_format_search_results(search_results)).items():
+            sources.setdefault(url, snippet)
+        facts = ground_evidence(facts, sources)
+        from app.lead_research.service_facts import (
+            company_identity_supported, source_company_name, source_service_facts, verified_site_domains,
+        )
+        from app.lead_research.profile_facts import (
+            profile_identity_bound, public_profile_host, source_profile_facts, source_profile_name,
+        )
+        name = str(data.get("company_name", "")).strip()
+        observed_name = source_company_name(site_content, sources, refined_domain, email) or source_profile_name(site_content, sources, refined_domain)
+        if (observed_name and not company_identity_supported(name, {"publisher": observed_name})) or not company_identity_supported(name, sources):
+            name = observed_name
+            data["company_name"] = name
+        from dataclasses import replace
+        facts = [replace(fact, confidence="unverified", verification_method="",
+                         source_note="The public profile does not link this company to the recipient domain")
+                 if fact.confidence == "verified" and public_profile_host(fact.source_url)
+                 and not profile_identity_bound(site_content, sources, name, refined_domain, fact.source_url)
+                 else fact for fact in facts]
+        own_domains = verified_site_domains(name, sources, refined_domain, email)
+        # Keep useful exact page details even when the model returned a weaker
+        # generic service sentence. The composer can then choose the most
+        # specific supported activity instead of losing the better research.
+        existing = {fact.claim.strip() for fact in facts}
+        facts.extend(fact for fact in source_service_facts(site_content, sources, name, own_domains)
+                     if fact.claim.strip() not in existing)
+        existing.update(fact.claim.strip() for fact in facts)
+        facts.extend(fact for fact in source_profile_facts(site_content, sources, name, refined_domain)
+                     if fact.claim.strip() not in existing)
+        has_cited_fact = any(f.confidence == "verified" for f in facts)
         if site_unreadable and not has_cited_fact:
             logger.info(
                 "Identity guard %s: site unreadable and no cited fact — wiping company identity",
@@ -511,13 +650,22 @@ class CompanyResearcher:
         # in source_note — a claim the model cannot place on a page must not
         # claim verification.
         facts = guard_evidence_location(facts)
+        if not any(f.confidence == "verified" for f in facts):
+            data["company_name"] = data["industry"] = data["location"] = ""
+            data["is_our_client"] = "unsure"
+        else:
+            for field in ["company_name", "location"]:
+                supported = company_identity_supported if field == "company_name" else identity_supported
+                if data.get(field) and not supported(data[field], sources):
+                    data[field] = ""
 
         # Client-fit verdict from the SAME call (no extra credit): normalize the
         # AI's yes/no/unsure so downstream gates can trust it. Anything the model
         # returns that is not a clean yes/no collapses to "unsure" (default-keep,
         # never a silent skip — CLAUDE.md §6).
-        raw_verdict = str(data.get("is_our_client", "")).strip().lower()
-        verdict = raw_verdict if raw_verdict in ("yes", "no", "unsure") else ("" if not raw_verdict else "unsure")
+        from app.lead_research.client_fit import verified_company_result
+        data, facts = verified_company_result(data, facts, sources, refined_domain, email)
+        verdict = data["is_our_client"]
 
         return CompanyProfile(
             name=data.get("company_name", ""),
@@ -527,6 +675,8 @@ class CompanyResearcher:
             facts=facts,
             is_our_client=verdict,
             client_reason=str(data.get("client_reason", "")).strip(),
+            other_emails=contacts,
+            verified_site_domains=data.get("verified_site_domains", []),
         )
 
     def pre_verdict(
@@ -566,19 +716,21 @@ class CompanyResearcher:
             location=location,
         )
         try:
-            raw = self._get_ai_ask()(prompt)
+            from app.lead_research.research_json import research_response
+            raw = research_response(self._get_ai_ask(), prompt, "company")
         except Exception as exc:
             logger.info("pre-verdict: AI call failed for %s: %s", email, exc)
             return None
         data = _parse_ai_json(raw)
         if not data:
             return None
-        raw_verdict = str(data.get("is_our_client", "")).strip().lower()
-        verdict = (
-            raw_verdict
-            if raw_verdict in ("yes", "no", "unsure")
-            else ("" if not raw_verdict else "unsure")
-        )
+        from app.lead_research.client_fit import verified_company_result
+        from app.lead_research.grounding import ground_evidence, source_blocks
+        sources = source_blocks(site_content)
+        facts = guard_evidence_location(ground_evidence(
+            [_dict_to_evidence(f) for f in data.get("facts", []) if isinstance(f, dict)], sources))
+        data, _ = verified_company_result(data, facts, sources, refined_domain)
+        verdict = data["is_our_client"]
         return {
             "refined_domain": refined_domain,
             "site_content": site_content,
@@ -645,7 +797,8 @@ class CompanyResearcher:
         # share a rate limit with the main pipeline.
         ai_fn = self._get_deep_ai_ask()
         try:
-            raw = ai_fn(prompt)
+            from app.lead_research.research_json import research_response
+            raw = research_response(ai_fn, prompt, "facts")
         except Exception as exc:
             logger.error("Deep research AI call failed for %s: %s", domain, exc)
             return []
@@ -655,7 +808,8 @@ class CompanyResearcher:
             return []
 
         facts = [_dict_to_evidence(f) for f in data.get("facts", []) if isinstance(f, dict)]
-        return guard_evidence_location(facts)
+        from app.lead_research.grounding import ground_evidence, source_blocks
+        return guard_evidence_location(ground_evidence(facts, source_blocks(_format_search_results(search_results))))
 
     # -- private helpers ----
 
@@ -838,29 +992,44 @@ class CompanyResearcher:
         impossible for the model to know which block was ``/about``, so the
         only URL it could honestly cite was the bare domain root.
         """
-        urls_to_try = [
-            f"https://{domain}",
-            f"https://{domain}/about",
-            f"https://{domain}/contact",
-            f"https://{domain}/services",
-            f"https://{domain}/projects",
-            f"https://{domain}/careers",
-        ]
+        from app.lead_research.site_links import research_page_links
 
-        def _one(url: str) -> str:
+        def _one(url: str) -> tuple[str, str, str]:
             try:
                 page = fetch_fn(url)
                 if getattr(page, "ok", False):
-                    return labeled_page_block(url, getattr(page, "html", ""), max_chars=4000)
+                    html = getattr(page, "html", "")
+                    reported_url = getattr(page, "url", "")
+                    actual_url = reported_url.strip() if isinstance(reported_url, str) else ""
+                    actual_url = actual_url or url
+                    return actual_url, html, labeled_page_block(actual_url, html, max_chars=3000, requested_url=url)
             except Exception:
                 pass
-            return ""
+            return url, "", ""
 
-        chunks: list[str] = []
+        root = f"https://{domain}"
+        actual_root, html, homepage = _one(root)
+        if not homepage:
+            for fallback in (f"https://www.{domain.removeprefix('www.')}/", f"http://{domain}/"):
+                candidate_url, candidate_html, candidate_page = _one(fallback)
+                if candidate_page:
+                    actual_root, html, homepage = candidate_url, candidate_html, candidate_page
+                    break
+        discovered = research_page_links(html, actual_root)
+        # Actual routes take precedence; guessed conventional paths remain a
+        # bounded fallback for pages that publish no useful navigation.
+        from urllib.parse import urljoin
+        urls_to_try = list(dict.fromkeys(discovered + [
+            urljoin(actual_root, "/" + path) for path in
+            ("contact", "team", "about", "services", "projects", "careers")
+        ]))[:8]
+        chunks = [homepage] if homepage else []
+        seen = {actual_root}
         with ThreadPoolExecutor(max_workers=min(6, len(urls_to_try))) as ex:
             futures = [ex.submit(_one, u) for u in urls_to_try]
-            for fut in as_completed(futures):
-                chunk = fut.result()
-                if chunk:
+            for fut in futures:
+                url, _, chunk = fut.result()
+                if chunk and url not in seen:
+                    seen.add(url)
                     chunks.append(chunk)
         return "".join(chunks) or "(website not reachable)"

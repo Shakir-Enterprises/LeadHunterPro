@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from tests.fixtures.research_source_support import (
+    JANE, JANE_VP, JANE_CONTACT, NICK, acme_fetch,
+    source_fact,
+)
+
 import json
 from types import SimpleNamespace
 
@@ -42,7 +47,7 @@ def _good_ai_person_response():
         "role_relevance": True,
         "bound": True,
         "evidence": [
-            {"claim": "Listed on team page", "source_url": "https://acme.com/team", "source_type": "website", "confidence": "verified"},
+            source_fact(JANE, 'https://acme.com/team', source_type='website', source_note=''),
         ],
     }
 
@@ -60,7 +65,7 @@ def test_indexed_email_name_pair_survives_ai_rate_limit():
     researcher = PersonResearcherAI(
         search=lambda q: results if q == '"nsmith@lydig.com"' else [],
         ai_ask=lambda p: calls.append(p),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     person = researcher.research("nsmith@lydig.com", "lydig.com", company_name="Lydig")
     assert person.name == "Nick Smith"
@@ -110,7 +115,7 @@ def test_deterministic_attributed_skips_ai():
         deterministic=fake_det,
         ai_ask=lambda p: (ai_called.append(1), '{"person_name":"should not happen"}')[1],
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("john@acme.com", "acme.com", company_name="Acme")
     assert result.name == "John Smith"
@@ -140,7 +145,7 @@ def test_deterministic_linkedin_rejected_on_mismatch():
         deterministic=lambda e, d, **kw: det_result,
         ai_ask=lambda p: '{"person_name":"should not happen"}',
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("john@acme.com", "acme.com")
     assert result.name == "John Smith"
@@ -156,7 +161,7 @@ def test_deterministic_unattributed_triggers_ai():
         deterministic=lambda e, d, **kw: det_result,
         ai_ask=make_fake_ai(_good_ai_person_response()),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("jane@acme.com", "acme.com", company_name="Acme")
     assert result.name == "Jane Doe"
@@ -176,7 +181,7 @@ def test_deterministic_candidates_found_triggers_ai():
         deterministic=lambda e, d, **kw: det_result,
         ai_ask=make_fake_ai(_good_ai_person_response()),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("jane@acme.com", "acme.com")
     assert result.name == "Jane Doe"  # AI result, not deterministic
@@ -188,7 +193,7 @@ def test_no_deterministic_goes_directly_to_ai():
         deterministic=None,
         ai_ask=make_fake_ai(_good_ai_person_response()),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("jane@acme.com", "acme.com")
     assert result.name == "Jane Doe"
@@ -203,7 +208,7 @@ def test_deterministic_exception_falls_back_to_ai():
         deterministic=exploding_det,
         ai_ask=make_fake_ai(_good_ai_person_response()),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("jane@acme.com", "acme.com")
     assert result.name == "Jane Doe"
@@ -217,16 +222,16 @@ def test_company_facts_passed_into_prompt():
 
     def capturing_ai(prompt: str) -> str:
         captured["prompt"] = prompt
-        return '{"person_name": "Mike Dretzka", "person_role": "Vice President", "role_relevance": true, "bound": true, "evidence": [{"claim": "Mike Dretzka is VP (verified fact)", "source_url": "https://upiunderground.com/about", "source_type": "about_page", "confidence": "verified", "source_note": "About us"}]}'
+        return '{"person_name": "Mike Dretzka", "person_role": "Vice President", "role_relevance": true, "bound": true, "evidence": [{"claim": "Mike Dretzka is the Vice President", "source_url": "https://upiunderground.com/about", "source_type": "about_page", "confidence": "verified", "source_note": "About us", "source_quote": "Mike Dretzka is the Vice President; his email is jdretzka@upi.com."}]}'
 
     researcher = PersonResearcherAI(
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=capturing_ai,
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     facts = [
-        AIEvidence(claim="Mike Dretzka is the Vice President", source_url="https://upiunderground.com/about", source_type="about_page", confidence="verified"),
+        AIEvidence(claim="Mike Dretzka is the Vice President", source_url="https://upiunderground.com/about", source_type="about_page", confidence="verified", verification_method="source_text", source_quote="Mike Dretzka is the Vice President; his email is jdretzka@upi.com."),
         AIEvidence(claim="Unverified guess", source_url="", source_type="inferred", confidence="unverified"),
     ]
     result = researcher.research(
@@ -258,7 +263,7 @@ def test_person_bare_root_binding_unbound_by_guard():
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=make_fake_ai(response),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("x@upi.com", "upi.com")
     assert result.evidence[0].confidence == "unverified"
@@ -273,7 +278,7 @@ def test_person_gather_site_labels_pages_with_real_urls():
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=make_fake_ai(_good_ai_person_response()),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     content = researcher._gather_site(make_fake_fetch({
         "https://acme.com": "<html>Acme Construction</html>",
@@ -303,12 +308,12 @@ def test_linkedin_profile_enrichment_appends_cited_facts(monkeypatch):
                 "role_relevance": True,
                 "bound": True,
                 "evidence": [
-                    {"claim": "Listed on team page", "source_url": "https://acme.com/team", "source_type": "team_page", "confidence": "verified", "source_note": "Team page"},
+                    source_fact(JANE_VP, 'https://acme.com/team', source_type='team_page', source_note='Team page'),
                 ],
             })
         return json.dumps({
             "facts": [
-                {"claim": "VP Estimating at Acme (profile)", "source_url": profile_url, "source_type": "linkedin", "confidence": "verified", "source_note": "LinkedIn profile"},
+                {"claim": "VP Estimating at Acme Construction", "source_url": profile_url, "source_type": "linkedin", "confidence": "verified", "source_note": "LinkedIn profile"},
             ]
         })
 
@@ -316,7 +321,7 @@ def test_linkedin_profile_enrichment_appends_cited_facts(monkeypatch):
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=seq_ai,
         search=make_fake_search([{"url": profile_url, "title": "Jane", "snippet": ""}]),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         linkedin_extract=lambda url: "Jane Doe — VP Estimating at Acme Construction, Dallas, TX.",
     )
     result = researcher.research("jane@acme.com", "acme.com", company_name="Acme")
@@ -340,7 +345,7 @@ def test_linkedin_profile_enrichment_skipped_when_walled(monkeypatch):
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=seq_ai,
         search=make_fake_search([{"url": profile_url, "title": "Jane", "snippet": ""}]),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         linkedin_extract=lambda url: "",  # walled
     )
     result = researcher.research("jane@acme.com", "acme.com", company_name="Acme")
@@ -362,7 +367,7 @@ def test_linkedin_profile_enrichment_drops_social_noise(monkeypatch):
             return json.dumps(_good_ai_person_response())
         return json.dumps({
             "facts": [
-                {"claim": "VP Estimating at Acme (profile)", "source_url": profile_url, "source_type": "linkedin", "confidence": "verified", "source_note": "LinkedIn profile"},
+                {"claim": "VP Estimating at Acme Construction", "source_url": profile_url, "source_type": "linkedin", "confidence": "verified", "source_note": "LinkedIn profile"},
                 {"claim": "Jane Doe has 500+ connections on LinkedIn", "source_url": profile_url, "source_type": "linkedin", "confidence": "verified", "source_note": "LinkedIn profile"},
                 {"claim": "Attended Louisiana State University", "source_url": profile_url, "source_type": "linkedin", "confidence": "verified", "source_note": "LinkedIn profile"},
                 {"claim": "Holds CITI certifications", "source_url": profile_url, "source_type": "linkedin", "confidence": "verified", "source_note": "LinkedIn profile"},
@@ -373,12 +378,12 @@ def test_linkedin_profile_enrichment_drops_social_noise(monkeypatch):
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=seq_ai,
         search=make_fake_search([{"url": profile_url, "title": "Jane", "snippet": ""}]),
-        fetch_page=make_fake_fetch(),
-        linkedin_extract=lambda url: "Jane Doe — VP Estimating at Acme Construction, Dallas, TX.",
+        fetch_page=acme_fetch(),
+        linkedin_extract=lambda url: "Jane Doe — VP Estimating at Acme Construction, Dallas, TX. Jane Doe has 500+ connections on LinkedIn. Attended Louisiana State University. Holds CITI certifications.",
     )
     result = researcher.research("jane@acme.com", "acme.com", company_name="Acme")
     li_facts = [e.claim for e in result.evidence if e.source_type == "linkedin"]
-    assert li_facts == ["VP Estimating at Acme (profile)"]
+    assert li_facts == ["VP Estimating at Acme Construction"]
 
 
 def test_source_note_roundtrip_from_ai():
@@ -389,14 +394,14 @@ def test_source_note_roundtrip_from_ai():
         "role_relevance": True,
         "bound": False,
         "evidence": [
-            {"claim": "Contact listed on page", "source_url": "https://acme.com/contact", "source_type": "contact_page", "confidence": "verified", "source_note": "Contact page"},
+            source_fact(JANE_CONTACT, 'https://acme.com/contact', source_type='contact_page', source_note='Contact page'),
         ],
     }
     researcher = PersonResearcherAI(
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=make_fake_ai(response),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("x@acme.com", "acme.com")
     assert result.evidence[0].source_note == "Contact page"
@@ -422,10 +427,10 @@ def test_ai_bound_without_source_downgraded():
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=make_fake_ai(bad_response),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("x@acme.com", "acme.com")
-    assert result.name == "Fake Person"
+    assert result.name == ""  # unsupported identity is rejected too
     assert result.bound is False  # downgraded!
 
 
@@ -443,7 +448,7 @@ def test_ai_no_evidence_keeps_unbound():
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=make_fake_ai(response),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("x@acme.com", "acme.com")
     assert result.name == ""
@@ -460,7 +465,7 @@ def test_ai_extracts_linkedin_from_search_results():
         "person_role": "Manager",
         "role_relevance": True,
         "bound": False,
-        "evidence": [],
+        "evidence": [source_fact(JANE_CONTACT, 'https://acme.com/contact')],
     }
     search_results = [
         {"url": "https://www.linkedin.com/in/jane-doe-123", "title": "Jane", "snippet": ""},
@@ -470,7 +475,7 @@ def test_ai_extracts_linkedin_from_search_results():
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=make_fake_ai(response),
         search=make_fake_search(search_results),
-        fetch_page=make_fake_fetch(),
+        fetch_page=make_fake_fetch({'https://acme.com/contact': "<html>" + JANE_CONTACT + "</html>"}),
     )
     result = researcher.research("x@acme.com", "acme.com", company_name="Acme")
     assert result.linkedin == "https://www.linkedin.com/in/jane-doe-123"
@@ -487,7 +492,7 @@ def test_linkedin_rejected_when_handle_mismatches_person():
         "person_role": "Estimator",
         "role_relevance": True,
         "bound": False,
-        "evidence": [],
+        "evidence": [source_fact(NICK, 'https://unitedcr.com/team')],
     }
     search_results = [
         {"url": "https://au.linkedin.com/in/michael-hammond-20b38742", "title": "Michael Hammond", "snippet": ""},
@@ -496,7 +501,7 @@ def test_linkedin_rejected_when_handle_mismatches_person():
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=make_fake_ai(response),
         search=make_fake_search(search_results),
-        fetch_page=make_fake_fetch(),
+        fetch_page=make_fake_fetch({'https://unitedcr.com/team': "<html>" + NICK + "</html>"}),
     )
     result = researcher.research("nsarro@unitedcr.com", "unitedcr.com", company_name="United Construction")
     assert result.linkedin == ""
@@ -510,7 +515,7 @@ def test_linkedin_accepted_when_handle_shares_surname():
         "person_role": "Estimator",
         "role_relevance": True,
         "bound": False,
-        "evidence": [],
+        "evidence": [source_fact(NICK, 'https://unitedcr.com/team')],
     }
     search_results = [
         {"url": "https://www.linkedin.com/in/sarro-n", "title": "Nick", "snippet": ""},
@@ -519,7 +524,7 @@ def test_linkedin_accepted_when_handle_shares_surname():
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=make_fake_ai(response),
         search=make_fake_search(search_results),
-        fetch_page=make_fake_fetch(),
+        fetch_page=make_fake_fetch({'https://unitedcr.com/team': "<html>" + NICK + "</html>"}),
     )
     result = researcher.research("nsarro@unitedcr.com", "unitedcr.com", company_name="United Construction")
     assert result.linkedin == "https://www.linkedin.com/in/sarro-n"
@@ -542,7 +547,7 @@ def test_linkedin_ignores_company_page():
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=make_fake_ai(response),
         search=make_fake_search(search_results),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("x@acme.com", "acme.com", company_name="Acme")
     assert result.linkedin == ""
@@ -554,13 +559,14 @@ def test_ai_garbage_response():
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=lambda p: "not json at all",
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("x@acme.com", "acme.com")
     assert result.name == ""
     assert result.bound is False
     assert len(result.evidence) == 1
-    assert "unparseable" in result.evidence[0].claim.lower()
+    assert "failed" in result.evidence[0].claim.lower()
+    assert result.evidence[0].confidence == "unverified"
 
 
 def test_ai_raises_exception():
@@ -572,7 +578,7 @@ def test_ai_raises_exception():
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=boom,
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("x@acme.com", "acme.com")
     assert result.name == ""
@@ -595,7 +601,7 @@ def test_gathers_multiple_search_queries():
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=make_fake_ai(_good_ai_person_response()),
         search=tracking_search,
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     researcher.research("jane@acme.com", "acme.com")
     assert len(seen) == 2  # email + linkedin (team/about-contact dorks moved to the free crawl)
@@ -629,7 +635,7 @@ def test_fetch_failure_doesnt_crash():
     researcher = PersonResearcherAI(
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=make_fake_ai(_good_ai_person_response()),
-        search=make_fake_search(),
+        search=make_fake_search([{ "url": "https://acme.com/team", "title": "Team", "snippet": JANE }]),
         fetch_page=fail_fetch,
     )
     result = researcher.research("jane@acme.com", "acme.com")
@@ -642,7 +648,7 @@ def test_empty_search_results():
         deterministic=lambda e, d, **kw: _make_det_result(AttributionVerdict.unattributed),
         ai_ask=make_fake_ai(_good_ai_person_response()),
         search=make_fake_search([]),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     result = researcher.research("jane@acme.com", "acme.com")
     assert result.name == "Jane Doe"

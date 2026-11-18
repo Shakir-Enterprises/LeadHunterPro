@@ -39,7 +39,7 @@ import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Iterable
 
 from app.discovery.tradefold import normalize_trade
 
@@ -307,6 +307,10 @@ class PhoneLeadsStore:
                 "ON phone_claim_events (user_id, created_at)"
             )
             conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_phone_claim_user_phone "
+                "ON phone_claim_events (user_id, phone)"
+            )
+            conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_phone_leads_trade_state "
                 "ON phone_leads (trade, state)"
             )
@@ -332,6 +336,10 @@ class PhoneLeadsStore:
         inserted = duplicate = dropped = suppressed = 0
         conn = self._conn()
         try:
+            # Every producer shares this transaction. Normalized phone
+            # identity wins over spelling/DBA/state variants, including a
+            # concurrent official import and the older harvester lane.
+            conn.execute("BEGIN IMMEDIATE")
             banned = {
                 r[0] for r in conn.execute(
                     "SELECT phone FROM phone_suppressions"
@@ -344,6 +352,9 @@ class PhoneLeadsStore:
                     continue
                 if phone in banned:
                     suppressed += 1
+                    continue
+                if conn.execute("SELECT 1 FROM phone_leads WHERE phone = ? LIMIT 1", (phone,)).fetchone():
+                    duplicate += 1
                     continue
                 # A board with no trade column is eligible for state-only
                 # searches; its business name is not classification evidence.
@@ -512,6 +523,26 @@ class PhoneLeadsStore:
                 "JOIN phone_lead_owners owner ON owner.lead_id = sibling.id "
                 "WHERE sibling.phone = l.phone)")
 
+    @staticmethod
+    def _unseen_phone_frag(user_id: str) -> tuple[str, list[Any]]:
+        """A caller never receives a previously allocated canonical number.
+
+        Pool rows may describe several businesses or states for one phone.
+        Claim events survive release and retirement, so allocation history
+        remains authoritative across those identities and across UTC days.
+        """
+        if not user_id:
+            return "", []
+        return (
+            " AND NOT EXISTS (SELECT 1 FROM phone_claim_events prior"
+            " WHERE prior.user_id = ? AND prior.phone = l.phone)"
+            " AND NOT EXISTS (SELECT 1 FROM phone_call_events called"
+            " WHERE called.user_id = ? AND called.phone = l.phone)"
+            " AND NOT EXISTS (SELECT 1 FROM phone_user_leads saved"
+            " WHERE saved.user_id = ? AND saved.phone = l.phone)",
+            [user_id, user_id, user_id],
+        )
+
     def serve(
         self, trade: str, state: str, city: str, limit: int, user_id: str,
         exclude_ids: list[int] | None = None,
@@ -532,7 +563,7 @@ class PhoneLeadsStore:
 
         Untouched claims from earlier UTC days return to the shared pool.
         A voicemail also releases its claim after a cooldown; a ✓Lead
-        permanently retires its number. A user's called/saved phone never
+        permanently retires its number. A user's previously claimed, called, or saved phone never
         serves to that user again, even via a duplicate business row.
 
         ``exclude_ids`` keeps one run's own earlier serves from re-serving
@@ -545,6 +576,9 @@ class PhoneLeadsStore:
         frag += self._qualified_frag()
         frag += self._resting_frag()
         frag += self._unowned_phone_frag()
+        unseen, unseen_args = self._unseen_phone_frag(user_id)
+        frag += unseen
+        args += unseen_args
         if exclude_ids:
             placeholders = ",".join("?" for _ in exclude_ids)
             frag += f" AND l.id NOT IN ({placeholders})"
@@ -577,21 +611,13 @@ class PhoneLeadsStore:
                                               ORDER BY l.id) AS phone_rank
                     FROM phone_leads l
                     WHERE 1=1{frag}
-                      AND NOT EXISTS (
-                          SELECT 1 FROM phone_call_events e
-                          WHERE e.user_id = ? AND e.phone = l.phone
-                      )
-                      AND NOT EXISTS (
-                          SELECT 1 FROM phone_user_leads s
-                          WHERE s.user_id = ? AND s.phone = l.phone
-                      )
                 )
                 SELECT l.* FROM ranked r JOIN phone_leads l ON l.id = r.id
                 WHERE r.phone_rank = 1
                 ORDER BY l.id ASC
                 LIMIT ?
                 """,
-                [*args, user_id, user_id, limit],
+                [*args, limit],
             )
             rows = cur.fetchall()
             cols = [d[0] for d in cur.description]
@@ -625,7 +651,9 @@ class PhoneLeadsStore:
         finally:
             conn.close()
 
-    def unclaimed_count(self, trade: str, state: str = "", city: str = "") -> int:
+    def unclaimed_count(
+        self, trade: str, state: str = "", city: str = "", *, user_id: str = "",
+    ) -> int:
         """How many servable (unowned) rows the pool holds for this filter —
         the number a gap-fill does NOT need to fetch live."""
         self.release_untouched_previous_days()
@@ -633,6 +661,9 @@ class PhoneLeadsStore:
         frag += self._qualified_frag()
         frag += self._resting_frag()
         frag += self._unowned_phone_frag()
+        unseen, unseen_args = self._unseen_phone_frag(user_id)
+        frag += unseen
+        args += unseen_args
         conn = self._conn()
         try:
             row = conn.execute(
@@ -668,7 +699,7 @@ class PhoneLeadsStore:
         finally:
             conn.close()
 
-    def servable_by_state(self) -> dict[str, int]:
+    def servable_by_state(self, *, user_id: str = "") -> dict[str, int]:
         """Per-STATE count of rows that would serve right now — unclaimed
         (no ownership row) and not voicemail-parked.
 
@@ -679,16 +710,17 @@ class PhoneLeadsStore:
         and serve to no one. States the pool has never stocked are absent from
         the map (the caller reads them as 0 — never as "unknown")."""
         self.release_untouched_previous_days()
+        unseen, args = self._unseen_phone_frag(user_id)
         conn = self._conn()
         try:
             rows = conn.execute(
                 f"""
                 SELECT l.state, COUNT(DISTINCT l.phone) FROM phone_leads l
                 WHERE 1=1{self._qualified_frag()}{self._resting_frag()}
-                    {self._unowned_phone_frag()}
+                    {self._unowned_phone_frag()}{unseen}
                 GROUP BY l.state
                 ORDER BY COUNT(DISTINCT l.phone) DESC
-                """
+                """, args
             ).fetchall()
             return {(r[0] or "").upper(): int(r[1]) for r in rows}
         finally:
@@ -696,7 +728,9 @@ class PhoneLeadsStore:
 
     # -- enrichment -----------------------------------------------------------
 
-    def pending_trade_enrichment(self, limit: int) -> list[dict[str, Any]]:
+    def pending_trade_enrichment(
+        self, limit: int, *, exclude_ids: Iterable[int] = (),
+    ) -> list[dict[str, Any]]:
         """Raw businesses due for a trade evidence check, including unclaimed.
 
         An honest miss is retried after seven days, rather than marked as a
@@ -705,20 +739,22 @@ class PhoneLeadsStore:
         """
         if limit <= 0:
             return []
+        excluded = json.dumps(sorted({int(value) for value in exclude_ids}))
         conn = self._conn()
         try:
             cur = conn.execute(
                 """
                 SELECT l.* FROM phone_leads l
                 WHERE TRIM(l.business_name) <> '' AND TRIM(l.trade) = ''
+                  AND l.id NOT IN (SELECT value FROM json_each(?))
                   AND (l.trade_checked_at = '' OR
                        datetime(l.trade_checked_at) <=
                        datetime('now', '-7 days'))
                 ORDER BY EXISTS (
                     SELECT 1 FROM phone_lead_owners o WHERE o.lead_id = l.id
-                ), l.id ASC
+                ), (l.trade_checked_at <> ''), datetime(l.trade_checked_at), l.id ASC
                 LIMIT ?
-                """, (limit,))
+                """, (excluded, limit))
             rows = cur.fetchall()
             cols = [d[0] for d in cur.description]
             return [dict(zip(cols, row, strict=True)) for row in rows]
@@ -1004,6 +1040,32 @@ class PhoneLeadsStore:
             result = self._insert_call_event(conn, lead, user_id, action)
             conn.commit()
             return result
+        finally:
+            conn.close()
+
+    def record_saved_call_event(
+        self, saved_id: int, user_id: str, action: str,
+    ) -> dict[str, Any] | None:
+        """Record dial/copy from an owned snapshot, including a retired lead."""
+        if action not in ("dialed", "copied"):
+            raise ValueError("unknown saved phone action")
+        conn = self._conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            cur = conn.execute(
+                "SELECT * FROM phone_user_leads WHERE id = ? AND user_id = ?",
+                (saved_id, user_id),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            snapshot = dict(zip([column[0] for column in cur.description], row, strict=True))
+            # A saved snapshot need not have a surviving pool id. Zero denotes
+            # a snapshot event in the legacy NOT NULL lead_id column.
+            snapshot["id"] = 0
+            result = self._insert_call_event(conn, snapshot, user_id, action)
+            conn.commit()
+            return {**result, "saved_id": saved_id}
         finally:
             conn.close()
 

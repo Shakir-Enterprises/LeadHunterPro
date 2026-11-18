@@ -24,10 +24,11 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Any, Callable
 
 from app.lead_research.service import PendingLeadsStore
-from app.phones.enrich import enrich_lead, resolve_trade
+from app.phones.enrich import TradeResolutionTransient, enrich_lead, resolve_trade
 from app.phones.store import PhoneLeadsStore
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ TRADE_BATCH_SIZE = 3
 TRADE_INTERVAL_S = 60.0
 #: Consecutive hard errors before a lead is set aside for this process.
 _MAX_FAILURES = 3
+_TRADE_RETRY_DELAYS_S = (60.0, 300.0, 1800.0, 3600.0)
 
 
 class PhoneEnrichmentWorker:
@@ -57,6 +59,7 @@ class PhoneEnrichmentWorker:
         batch_size: int = BATCH_SIZE,
         trade_batch_size: int = TRADE_BATCH_SIZE,
         trade_interval_s: float = TRADE_INTERVAL_S,
+        clock_s: Callable[[], float] | None = None,
     ) -> None:
         self._phone_store = phone_store
         self._pending_store = pending_store
@@ -68,6 +71,13 @@ class PhoneEnrichmentWorker:
         self._trade_interval_s = trade_interval_s
         self._fail_counts: dict[int, int] = {}
         self._trade_fail_counts: dict[int, int] = {}
+        # Process-local scheduling only; no evidence/timestamps are fabricated.
+        # A restart resets this backoff and permits a fresh bounded attempt.
+        self._clock_s = clock_s or time.monotonic
+        self._trade_retry_after: dict[int, float] = {}
+        self._trade_transient_counts: dict[int, int] = {}
+        self._trade_provider_failures = 0
+        self._trade_provider_retry_after = 0.0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._trade_thread: threading.Thread | None = None
@@ -116,9 +126,22 @@ class PhoneEnrichmentWorker:
     def run_trade_once(self) -> dict[str, int]:
         """Check raw, unclaimed businesses before they reach a user search."""
         stats = {"considered": 0, "verified": 0, "unverified": 0,
-                 "errors": 0, "skipped_poison": 0}
+                 "errors": 0, "skipped_poison": 0, "transient_errors": 0,
+                 "retry_wait": 0}
+        now = self._clock_s()
+        if now < self._trade_provider_retry_after:
+            stats["retry_wait"] = max(1, int(self._trade_provider_retry_after - now))
+            return stats
+        self._trade_retry_after = {
+            lead_id: deadline for lead_id, deadline in self._trade_retry_after.items()
+            if deadline > now
+        }
+        poison = {lead_id for lead_id, failures in self._trade_fail_counts.items()
+                  if failures >= _MAX_FAILURES}
+        stats["skipped_poison"] = len(poison)
         leads = self._phone_store.pending_trade_enrichment(
-            self._trade_batch_size * 2)
+            self._trade_batch_size * 2,
+            exclude_ids=poison | self._trade_retry_after.keys())
         for lead in leads:
             if stats["considered"] >= self._trade_batch_size:
                 break
@@ -134,12 +157,34 @@ class PhoneEnrichmentWorker:
                     evidence_url=outcome.get("evidence_url", ""),
                     evidence_kind=outcome.get("evidence_kind", ""),
                 )
+            except TradeResolutionTransient as exc:
+                stats["errors"] += 1
+                stats["transient_errors"] += 1
+                failures = min(self._trade_transient_counts.get(lead_id, 0) + 1,
+                               len(_TRADE_RETRY_DELAYS_S))
+                self._trade_transient_counts[lead_id] = failures
+                self._trade_retry_after[lead_id] = (
+                    self._clock_s() + _TRADE_RETRY_DELAYS_S[failures - 1])
+                logger.warning("trade evidence unavailable for lead %s: %s", lead_id, exc)
+                if exc.scope == "provider":
+                    self._trade_provider_failures = min(
+                        self._trade_provider_failures + 1, len(_TRADE_RETRY_DELAYS_S))
+                    self._trade_provider_retry_after = (
+                        self._clock_s() + _TRADE_RETRY_DELAYS_S[self._trade_provider_failures - 1])
+                    # One failed provider pass is enough; don't churn the raw queue.
+                    break
+                self._trade_provider_failures = 0
+                continue
             except Exception:  # noqa: BLE001 — isolate one failing lead
                 stats["errors"] += 1
                 self._trade_fail_counts[lead_id] = (
                     self._trade_fail_counts.get(lead_id, 0) + 1)
                 logger.exception("trade evidence check failed for lead %s", lead_id)
                 continue
+            self._trade_retry_after.pop(lead_id, None)
+            self._trade_transient_counts.pop(lead_id, None)
+            self._trade_fail_counts.pop(lead_id, None)
+            self._trade_provider_failures = 0
             if promoted:
                 stats["verified"] += 1
             else:

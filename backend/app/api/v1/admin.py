@@ -25,6 +25,7 @@ from app.admin_read import (
 )
 from app.api.v1.leads import _job_source_by_email, _store, require_api_key
 from app.auth.activity import get_activity
+from app.api.v1.auth import SecretSafeRoute
 from app.auth import dependencies as auth_deps
 from app.auth.dependencies import require_admin
 from app.auth.models import User, UserStore
@@ -62,6 +63,7 @@ from app.schemas.admin import (
     AdminVisibilityOut,
     AdminKeyOut,
     KeyUpdateIn,
+    ConfigUpdateIn,
 )
 
 logger = logging.getLogger(__name__)
@@ -75,6 +77,7 @@ def _user_store() -> UserStore:
     return auth_deps._user_store()
 
 router = APIRouter(
+    route_class=SecretSafeRoute,
     prefix="/admin",
     tags=["Admin"],
     dependencies=[Depends(require_api_key), Depends(require_admin)],
@@ -282,6 +285,25 @@ def update_key(body: KeyUpdateIn) -> AdminKeysOut:
     return _keys_payload()
 
 
+@router.put("/config", response_model=AdminKeysOut)
+def update_config(body: ConfigUpdateIn) -> AdminKeysOut:
+    """Update non-secret config fields: AI_MODEL or AI_BASE_URL.
+
+    These are applied immediately in the live settings object so clients
+    see the change on their next request (no restart needed).
+    """
+    if body.field not in ("AI_MODEL", "AI_BASE_URL"):
+        raise HTTPException(status_code=422, detail=f"unknown config field {body.field!r}")
+
+    from app.core.config import settings
+
+    # Set the field directly in settings
+    setattr(settings, body.field, body.value or "")
+    logger.info("PUT /admin/config -> %s set to %r", body.field, body.value)
+
+    return _keys_payload()
+
+
 @router.post("/cache/purge-search", response_model=AdminPurgeOut)
 def purge_cache_search() -> AdminPurgeOut:
     """Purge TTL-expired entries from the search cache (never discovery data).
@@ -410,11 +432,17 @@ def users() -> AdminUsersOut:
     """Every account (no password data ever leaves the backend)."""
     all_users = _user_store().list_all()
     from app.api.v1.phones import _store as phone_store
+    from app.api.v1.lead_imports import _store as import_store_factory
+    # This deployed legacy import store is not tenant-isolated.
+    tenant_mode = os.getenv("LEADHUNTER_MULTI_TENANT_ENABLED", "").lower() in {"1", "true", "yes"}
+    import_store = None if tenant_mode else import_store_factory()
     return AdminUsersOut(
         total=len(all_users),
         users=[AdminUserOut(
             **u.to_dict(), phone_daily_limit=phone_store.daily_limit(u.id),
             phone_daily_used=phone_store.daily_usage(u.id),
+            import_daily_limit=import_store.daily_limit(u.id, is_owner=u.is_primary_owner) if import_store else None,
+            import_daily_used=import_store.daily_usage(u.id) if import_store else 0,
         ) for u in all_users],
     )
 
@@ -422,6 +450,11 @@ def users() -> AdminUsersOut:
 @router.post("/users", response_model=AdminUserOut, status_code=201)
 def create_user(body: AdminUserCreateIn) -> AdminUserOut:
     """Admin creates an account directly (username + email + password)."""
+    from app.auth.security import validate_password
+    try:
+        validate_password(body.password, username=body.username, email=body.email)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     try:
         user = _user_store().create(
             username=body.username, email=body.email,
@@ -440,7 +473,10 @@ def reset_user_password(user_id: str, body: AdminPasswordIn) -> dict:
     target = _user_store().get_by_id(user_id)
     if target is None:
         raise HTTPException(status_code=404, detail=f"user {user_id} not found")
-    _user_store().reset_password(target.username, body.new_password)
+    try:
+        _user_store().reset_password(target.username, body.new_password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     logger.info("POST /admin/users/%s/password -> reset %s", user_id, target.username)
     return {"success": True, "username": target.username}
 
@@ -720,6 +756,27 @@ def set_user_phone_limit(user_id: str, body: PhoneDailyLimitIn) -> dict:
     phone_store.set_daily_limit(user_id, body.daily_limit)
     logger.info("PUT /admin/users/%s/phone-limit -> %d", user_id, body.daily_limit)
     return {"user_id": user_id, "daily_limit": phone_store.daily_limit(user_id)}
+
+
+class ImportDailyLimitIn(BaseModel):
+    daily_limit: int = Field(..., strict=True, ge=0, le=1_000_000)
+
+
+@router.put("/users/{user_id}/import-limit")
+def set_user_import_limit(user_id: str, body: ImportDailyLimitIn) -> dict:
+    """Admin override of one account's persisted daily file-research limit."""
+    if os.getenv("LEADHUNTER_MULTI_TENANT_ENABLED", "").lower() in {"1", "true", "yes"}:
+        raise HTTPException(status_code=503, detail="Manual research quotas are not tenant-isolated yet")
+    target = _user_store().get_by_id(user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target.is_primary_owner:
+        raise HTTPException(status_code=422, detail="Owner accounts have an unlimited research allowance")
+    from app.api.v1.lead_imports import _store as import_store_factory
+    import_store = import_store_factory()
+    import_store.set_daily_limit(user_id, body.daily_limit)
+    logger.info("PUT /admin/users/%s/import-limit -> %d", user_id, body.daily_limit)
+    return {"user_id": user_id, "daily_limit": import_store.daily_limit(user_id)}
 
 
 @router.get("/phones/wrong")

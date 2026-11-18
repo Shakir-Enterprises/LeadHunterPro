@@ -14,6 +14,7 @@ import pytest
 from app.discovery.tradefold import CANONICAL_TRADES
 from app.source_scout.boards import (
     CBP_CSV,
+    BOARD_ACCESS_HINTS,
     EMAIL_SOURCES_CSV,
     SCOPE_SPECIALS,
     STATE_BOARDS_CSV,
@@ -57,12 +58,10 @@ def test_board_seed_ranks_match_cbp_raw():
         assert int(r["estab"]) == int(cbp[r["state"]]["estab"])
 
 
-def test_board_seed_known_access_is_prober_path():
-    for r in load_state_boards():
-        assert r["known_access"] in (
-            "bulk_file", "open_data_api", "xhr_json", "html_form", "pdf",
-            "soda", "socrata",
-        ) or r["known_access"] == ""
+def test_board_seed_known_access_is_supported_or_explicitly_unavailable():
+    for row in load_state_boards():
+        assert row["known_access"] in BOARD_ACCESS_HINTS
+
 
 
 def test_mn_verified_download_is_a_candidate_not_a_trade_claim():
@@ -72,36 +71,39 @@ def test_mn_verified_download_is_a_candidate_not_a_trade_claim():
         "MNDLILicRegCertExport_Contractor_Registrations.csv"
     )
     assert mn["known_access"] == "bulk_file"
-    assert "trade unclassified" in mn["notes"]
+    assert "no confirmed trade; keep raw" in mn["notes"]
+    assert "identity+phone+ZIP agreement" in mn["notes"]
 
 
 def test_az_seed_tracks_official_posting_list_without_claiming_fetch_access():
-    az = next(r for r in load_state_boards() if r["state"] == "AZ")
-    assert az["base_url"] == ""
-    assert az["known_access"] == ""
-    assert "roc.az.gov/posting-list" in az["notes"]
-    assert "403" in az["notes"]
+    az = next(row for row in load_state_boards() if row["state"] == "AZ")
+    assert az["base_url"] == "https://roc.az.gov/posting-list"
+    assert az["known_access"] == "blocked"
+    assert "HTTP403" in az["notes"]
+    assert "download still blocked" in az["notes"]
 
 
-def test_nc_paid_roster_is_pending_not_claimed_as_free_feed():
-    nc = next(r for r in load_state_boards() if r["state"] == "NC")
-    assert nc["base_url"] == ""
-    assert nc["known_access"] == ""
-    assert "nclbgc.org" in nc["notes"]
-    assert "$25" in nc["notes"]
-    assert "pending" in nc["notes"]
+
+def test_nc_unverified_phone_export_is_not_claimed_as_live_feed():
+    nc = next(row for row in load_state_boards() if row["state"] == "NC")
+    assert nc["base_url"] == "https://nclbgc.org"
+    assert nc["known_access"] == "blocked"
+    assert "403" in nc["notes"]
+    assert "phone-bearing public export not verified" in nc["notes"]
+
 
 
 def test_bad_trade_scope_token_rejected(tmp_path):
-    import shutil
     bad = tmp_path / "bad.csv"
-    shutil.copy(STATE_BOARDS_CSV, bad)
-    text = bad.read_text(encoding="utf-8")
-    # MN's legal scope becomes a made-up trade — must NOT pass validation
-    text = text.replace("gc,electrical,mechanical,plumbing", "marblemason")
-    bad.write_text(text, encoding="utf-8")
+    rows = _rows(STATE_BOARDS_CSV)
+    rows[0]["trade_scope"] = "marblemason"
+    with bad.open("w", newline="", encoding="utf-8") as output:
+        writer = csv.DictWriter(output, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
     with pytest.raises(SeedValidationError, match="marblemason"):
         load_state_boards(bad)
+
 
 
 def test_email_seed_named_rows_with_urls():

@@ -1,4 +1,4 @@
-"""Production phone workspace is limited to the named accounts and admins."""
+"""Product access follows persisted categories rather than account names."""
 
 from datetime import datetime, timezone
 
@@ -11,18 +11,18 @@ from app.auth.vertical_access import is_phone_only, require_email_access, requir
 from app.main import app
 
 
-def _user(username: str, *, admin: bool = False) -> User:
+def _user(username: str, *, admin: bool = False, category: str = "both") -> User:
     return User(
         id=username, username=username, email=f"{username}@example.com",
         password_hash="", is_admin=admin,
         created_at=datetime.now(timezone.utc).isoformat(),
-        category="both",
+        category=category,
     )
 
 
 @pytest.mark.parametrize("username", ["king", "David", "smwqureshi", "quagmire"])
-def test_named_accounts_are_phone_only(username):
-    user = _user(username)
+def test_phone_category_is_phone_only_regardless_of_name(username):
+    user = _user(username, category="phones")
     assert is_phone_only(user)
     assert require_phone_access(user) is user
     with pytest.raises(Exception) as exc:
@@ -30,8 +30,8 @@ def test_named_accounts_are_phone_only(username):
     assert exc.value.status_code == 403
 
 
-def test_other_users_have_email_only_and_admin_has_both():
-    other = _user("hanzlah41")
+def test_email_category_has_email_only_and_admin_has_both():
+    other = _user("hanzlah41", category="emails")
     assert require_email_access(other) is other
     with pytest.raises(Exception) as exc:
         require_phone_access(other)
@@ -43,14 +43,14 @@ def test_other_users_have_email_only_and_admin_has_both():
 
 def test_routes_enforce_the_same_policy(monkeypatch):
     try:
-        app.dependency_overrides[get_current_user] = lambda: _user("David")
+        app.dependency_overrides[get_current_user] = lambda: _user("David", category="phones")
         client = TestClient(app)
         assert client.get("/api/v1/linkedin/stats").status_code == 403
         assert client.get("/api/v1/campaigns").status_code == 403
         assert client.get("/api/v1/email-accounts").status_code == 403
         assert client.get("/api/v1/phones/stats").status_code != 403
 
-        app.dependency_overrides[get_current_user] = lambda: _user("hanzlah41")
+        app.dependency_overrides[get_current_user] = lambda: _user("hanzlah41", category="emails")
         assert client.get("/api/v1/phones/stats").status_code == 403
         assert client.get("/api/v1/linkedin/stats").status_code != 403
     finally:

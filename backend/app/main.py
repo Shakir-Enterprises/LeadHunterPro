@@ -15,6 +15,21 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # AI provider discovery at startup — MUST run FIRST, before ANY worker
+    # or request handler tries to use AI. This ensures the "router" provider
+    # (and any others) are registered so company_research and other modules
+    # can use AI immediately at startup.
+    try:
+        from app.ai.providers.registry import discover, get_provider_names
+
+        discover()
+        providers = get_provider_names()
+        logger.info("AI providers registered at startup: %s", providers)
+        if not providers:
+            logger.error("NO AI PROVIDERS REGISTERED — AI calls will fail!")
+    except Exception:  # noqa: BLE001 — provider setup must not block startup
+        logger.exception("AI provider discovery failed — continuing")
+
     # Server boot: fail any job left in a live state by a process that died
     # without finishing it (jobs.py recover_orphans). Deliberately a lifespan
     # hook and NOT module scope — merely importing this module (pytest, other
@@ -93,6 +108,16 @@ async def lifespan(app: FastAPI):
         except Exception:  # noqa: BLE001 — scout failure must not block startup
             logger.exception("source scout failed to start — continuing")
 
+    official_phone_worker = None
+    if settings.OFFICIAL_PHONE_SYNC_ENABLED:
+        try:
+            from app.source_scout.worker import get_worker as get_phone_sources
+            official_phone_worker = get_phone_sources()
+            official_phone_worker.start_official()
+            logger.info("official phone source collection started independently of AI")
+        except Exception:
+            logger.exception("official phone source collection failed to start")
+
     # Intent-plugin registration (Phase 1, Company Signal Intelligence
     # engine). The three buying-intent plugins (usaspending / google_news /
     # company_site) were built, tested and then never wired to a caller;
@@ -131,6 +156,8 @@ async def lifespan(app: FastAPI):
     # The sweep is the startup block; yield hands control to the app until it
     # shuts down.
     yield
+    if official_phone_worker is not None:
+        official_phone_worker.stop()
     if scheduler is not None:
         scheduler.stop()
     if import_worker is not None:

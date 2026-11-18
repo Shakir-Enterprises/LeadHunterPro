@@ -14,11 +14,15 @@ from app.engines.source_connectors.sdk import CompanyResult, ConnectorRegistry
 class TestConnectorManager:
 
     @pytest.fixture(autouse=True)
-    def setup_registry(self):
+    def setup_registry(self, monkeypatch):
         """Register only the mock connector for isolated tests."""
+        from app.engines.source_connectors import sdk
+        register_builtin_connectors = sdk._register_builtin_connectors
+        monkeypatch.setattr(sdk, "_register_builtin_connectors", lambda: None)
         ConnectorRegistry.clear()
         ConnectorRegistry.register(MockConnector())
         yield
+        monkeypatch.setattr(sdk, "_register_builtin_connectors", register_builtin_connectors)
         ConnectorRegistry.clear()
 
     def test_list_connectors(self):

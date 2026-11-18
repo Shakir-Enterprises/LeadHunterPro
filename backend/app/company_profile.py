@@ -331,6 +331,12 @@ def get_profile() -> CompanyProfile:
     return _PROFILE
 
 
+def get_configured_company_name() -> str:
+    """Read the sender's legal name only from saved config, without brand defaults."""
+    value = _read_config(_PROFILE_PATH or default_profile_path()).get("company_name", "")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def set_profile_path(path: str | None) -> None:
     """Point the singleton at a specific JSON file (tests / alternate deploy)."""
     global _PROFILE_PATH, _PROFILE_LOADED

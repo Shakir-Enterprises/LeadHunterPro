@@ -11,6 +11,7 @@ import { Check, Copy } from "lucide-react";
  */
 export function CopyButton({ value, label, onCopied }: { value: string; label?: string; onCopied?: () => void }) {
   const [copied, setCopied] = useState(false);
+  const [failed, setFailed] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => () => {
@@ -20,6 +21,7 @@ export function CopyButton({ value, label, onCopied }: { value: string; label?: 
   if (!value) return null;
 
   async function copy() {
+    setFailed(false);
     // navigator.clipboard needs a secure context (https or localhost) —
     // the http fallback keeps plain-IP deployments copying too.
     let ok = false;
@@ -27,17 +29,19 @@ export function CopyButton({ value, label, onCopied }: { value: string; label?: 
       await navigator.clipboard.writeText(value);
       ok = true;
     } catch {
+      let ta: HTMLTextAreaElement | null = null;
       try {
-        const ta = document.createElement("textarea");
+        ta = document.createElement("textarea");
         ta.value = value;
         ta.style.position = "fixed";
         ta.style.opacity = "0";
         document.body.appendChild(ta);
         ta.select();
         ok = document.execCommand("copy");
-        document.body.removeChild(ta);
       } catch {
         ok = false;
+      } finally {
+        ta?.remove();
       }
     }
     if (ok) {
@@ -45,11 +49,15 @@ export function CopyButton({ value, label, onCopied }: { value: string; label?: 
       setCopied(true);
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(() => setCopied(false), 1400);
+    } else {
+      setCopied(false);
+      setFailed(true);
     }
   }
 
   return (
-    <button
+    <span className="inline-flex items-center gap-1">
+      <button
       type="button"
       onClick={copy}
       aria-label={label ? `Copy ${label}` : "Copy"}
@@ -61,6 +69,8 @@ export function CopyButton({ value, label, onCopied }: { value: string; label?: 
       ) : (
         <Copy className="h-3.5 w-3.5" />
       )}
-    </button>
+      </button>
+      {failed && <span role="alert" className="text-[11px] text-red-400">Copy failed. Select and copy the text.</span>}
+    </span>
   );
 }

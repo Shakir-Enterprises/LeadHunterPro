@@ -16,6 +16,7 @@ POST /phones/leads/{id}/voicemail ☃Voicemail — park 14/30/60 days, 4th retir
 POST /phones/leads/{id}/store    💾Store — keep as a contact (stays claimed)
 POST /phones/leads/{id}/note     📝Note — auto-stores a contact + the note
 GET  /phones/saved               My Leads + My Contacts (kind filter)
+POST /phones/saved/{id}/event    record owned snapshot dial/copy history
 PUT  /phones/saved/{id}/note     edit a saved note
 DELETE /phones/saved/{id}        delete a saved lead/contact (user's own rows)
 """
@@ -85,6 +86,10 @@ class NoteIn(BaseModel):
 
 class PhoneEventIn(BaseModel):
     action: str = Field(..., pattern="^(dialed|copied|not_interested|follow_up|no_answer|hr|wrong_number|no_longer_in_service|not_exist)$")
+
+
+class SavedPhoneEventIn(BaseModel):
+    action: str = Field(..., pattern="^(dialed|copied)$")
 
 
 class PhoneLeadOut(BaseModel):
@@ -281,7 +286,7 @@ def stats(
     user: User = Depends(require_phone_category),
 ) -> dict:
     """Eligible states for users; full inventory counts only for admins."""
-    servable = _store.servable_by_state()
+    servable = _store.servable_by_state(user_id=user.id)
     common = {
         "mine": len(_store.list_owned(user.id, limit=1000)),
         "eligible_states": sorted(
@@ -292,10 +297,11 @@ def stats(
         "daily_remaining": None if user.is_admin else _store.daily_remaining(user.id),
     }
     if user.is_admin:
+        inventory = _store.servable_by_state()
         return {
             **_store.pool_stats(), **common,
-            "servable_by_state": servable,
-            "servable_total": sum(servable.values()),
+            "servable_by_state": inventory,
+            "servable_total": sum(inventory.values()),
         }
     return common
 
@@ -402,6 +408,20 @@ def list_saved(
     output, notes included). ``kind`` filters to 'lead' or 'contact'."""
     return [_saved_out(r) for r in _store.list_saved(user.id, kind=kind,
                                                      limit=limit)]
+
+
+@router.post("/saved/{saved_id}/event")
+def record_saved_call_event(
+    saved_id: int, body: SavedPhoneEventIn,
+    user: User = Depends(require_phone_category),
+) -> dict:
+    """Record dial/copy history for the caller's saved lead or contact."""
+    result = _store.record_saved_call_event(saved_id, user.id, body.action)
+    if result is None:
+        raise HTTPException(404, "No such saved row on your account.")
+    get_activity().record(user.id, user.username, f"phone_{body.action}",
+                          detail=f"saved row {saved_id}")
+    return result
 
 
 @router.put("/saved/{saved_id}/note")

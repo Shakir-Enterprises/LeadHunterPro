@@ -1,23 +1,77 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
-import { Activity, ArrowLeft, BrainCircuit, ChevronDown, ChevronUp, ExternalLink, Sparkles, Target } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Activity, ArrowLeft, BrainCircuit, Building2, ChevronDown, ChevronUp, ExternalLink, RefreshCw, Sparkles, Target } from "lucide-react";
 import { api } from "../api/client";
 import type { CompanyIntelligence as CompanyIntelligenceData, EvidenceFact } from "../types";
 import { CopyButton } from "../components/CopyButton";
 import { Spinner } from "../components/StatusChip";
 import { recommendationBadge, recommendationLabel, scoreColor } from "../lib/format";
+import { LeadCrm } from "../components/LeadCrm";
+import { isLeadRefreshActive, isLeadRefreshFailure, isLeadRefreshStatusKnown, shouldPollLeadRefresh } from "../lib/leadRefresh";
+import "../styles/directory.css";
 
 export default function LeadDetail() {
   const { email = "" } = useParams();
-  const decoded = decodeURIComponent(email);
+  // Router params are already decoded; literal '%' in an address is valid.
+  const decoded = email;
   // Where the list was when this lead was opened — folder/tag/date filters and
   // all. A hardcoded "/leads" used to drop them, dumping the user back into the
   // Unfiled inbox instead of the folder they were browsing.
   const location = useLocation();
-  const backTo = (location.state as { from?: string } | null)?.from || "/leads";
+  const returnContext = location.state as { from?: string; listLocationKey?: string } | null;
+  const backTo = returnContext?.from || "/leads";
+  const backState = returnContext?.listLocationKey ? { restoreLeadsScrollKey: returnContext.listLocationKey } : undefined;
+  const queryClient = useQueryClient();
+  const [refreshRequest, setRefreshRequest] = useState<{ email: string; id: string } | null>(null);
+  const refreshJobId = refreshRequest?.email === decoded ? refreshRequest.id : "";
+  const refresh = useMutation({
+    mutationFn: (address: string) => api.refreshLead(address),
+    onMutate: () => setRefreshRequest(null),
+    onSuccess: (job, address) => {
+      queryClient.setQueryData(["lead-refresh", job.id], job);
+      setRefreshRequest({ email: address, id: job.id });
+    },
+  });
+  const refreshJob = useQuery({
+    queryKey: ["lead-refresh", refreshJobId],
+    queryFn: () => api.leadImport(refreshJobId),
+    enabled: !!refreshJobId,
+    retry: false,
+    refetchInterval: (query) => query.state.status === "error" ? false
+      : !query.state.data || shouldPollLeadRefresh(query.state.data.status) ? 2000 : false,
+  });
+  const resumeRefresh = useMutation({
+    mutationFn: () => api.resumeLeadImport(refreshJobId),
+    onSuccess: (job) => queryClient.setQueryData(["lead-refresh", job.id], job),
+  });
+  const refreshFailed = isLeadRefreshFailure(refreshJob.data);
+  const refreshActivity = useQuery({
+    queryKey: ["lead-refresh-activity", refreshJobId],
+    queryFn: () => api.leadImportActivity(refreshJobId),
+    enabled: !!refreshJobId && refreshFailed,
+    retry: false,
+  });
+  const failureReason = refreshActivity.data?.find((row) => row.email.toLowerCase() === decoded.toLowerCase() && row.status === "failed")?.reason;
+  const unknownRefreshStatus = refreshJob.isSuccess && !isLeadRefreshStatusKnown(refreshJob.data.status);
+  const statusUnavailable = !!refreshJobId && (refreshJob.isError || unknownRefreshStatus);
+  const refreshPaused = refreshJob.data?.status === "paused";
+  const refreshing = refresh.isPending || resumeRefresh.isPending
+    || !!refreshJobId && !statusUnavailable && (refreshJob.isPending || isLeadRefreshActive(refreshJob.data?.status));
+  useEffect(() => {
+    setRefreshRequest(null);
+    refresh.reset();
+    resumeRefresh.reset();
+  }, [decoded]);
+  useEffect(() => {
+    if (refreshJob.data?.status === "completed") {
+      queryClient.invalidateQueries({ queryKey: ["lead", decoded] });
+      queryClient.invalidateQueries({ queryKey: ["leads"] });
+      queryClient.invalidateQueries({ queryKey: ["campaign-available"] });
+    }
+  }, [refreshJob.data?.status, refreshJob.data?.id, decoded, queryClient]);
 
-  const { data, isLoading, isError, error } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ["lead", decoded],
     queryFn: () => api.getLead(decoded),
   });
@@ -33,10 +87,11 @@ export default function LeadDetail() {
   if (isError || !data) {
     return (
       <div className="px-8 py-10 max-w-4xl">
-        <p className="text-[13px] text-rose-300 bg-rose-500/10 rounded-lg px-3 py-2">
-          Could not load {decoded}: {(error as Error).message}
+        <p role="alert" className="directory-alert">
+          Could not load {decoded}: {error instanceof Error ? error.message : "Saved research could not be found."}
         </p>
-        <Link to={backTo} className="inline-flex items-center gap-1.5 text-[13px] text-indigo-400 hover:underline mt-4">
+        <button type="button" onClick={() => void refetch()} disabled={isFetching} className="directory-secondary-action">{isFetching ? "Retrying…" : "Retry company research"}</button>
+        <Link to={backTo} state={backState} className="inline-flex items-center gap-1.5 text-[13px] text-indigo-400 hover:underline mt-4">
           <ArrowLeft className="w-4 h-4" /> Back to leads
         </Link>
       </div>
@@ -47,14 +102,15 @@ export default function LeadDetail() {
 
   return (
     <div className="workspace-page page-focused company-dossier">
-      <Link to={backTo} className="inline-flex items-center gap-1.5 text-[13px] text-slate-500 hover:text-white">
-        <ArrowLeft className="w-4 h-4" /> Back to leads
+      <Link to={backTo} state={backState} className="dossier-back inline-flex items-center gap-1.5 text-[13px] text-slate-500 hover:text-white">
+        <ArrowLeft className="w-4 h-4" /> {backTo === "/contacts" ? "Contact directory" : backTo === "/history" ? "Research log" : "Company directory"}
       </Link>
 
       {/* Header */}
       <div className="dossier-hero mt-3 flex items-start justify-between flex-wrap gap-4">
+        <div className="dossier-company-icon" aria-hidden="true"><Building2 size={26} strokeWidth={1.6} /></div>
         <div className="min-w-0 flex-1">
-          <p className="page-eyebrow mb-4">Company research</p>
+          <p className="dossier-type">Company research</p>
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-[26px] font-semibold text-white">
               {data.company.name || data.refined_company || "—"}
@@ -85,17 +141,41 @@ export default function LeadDetail() {
           href={data.company.website}
           target="_blank"
           rel="noreferrer"
-          className="break-all inline-flex items-center gap-1.5 mt-3 text-[13.5px] text-indigo-400 hover:underline"
+          className="dossier-website break-all inline-flex items-center gap-1.5 mt-3 text-[13.5px] text-indigo-400 hover:underline"
         >
           {data.company.website} <ExternalLink className="w-3.5 h-3.5" />
         </a>
       )}
 
-      {/* Fit summary — left-accent callout (the frontend1 design pattern):
-          the AI's verdict reads as a quote, visually distinct from data. */}
+      <div className="dossier-refresh mt-4 flex flex-wrap items-center gap-3 text-[12px] text-slate-400">
+        <span>Saved research. Refresh to check current sources.</span>
+        <button type="button" onClick={() => {
+          if (refreshPaused) { refresh.reset(); resumeRefresh.mutate(); }
+          else { resumeRefresh.reset(); refresh.mutate(decoded); }
+        }} disabled={refreshing || statusUnavailable}
+          className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-white/10 px-3 text-slate-200 hover:bg-white/5 disabled:opacity-50">
+          <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+          {refreshing ? "Refreshing research…" : refreshPaused ? "Resume research refresh" : refreshFailed || refresh.isError ? "Retry research refresh" : "Refresh research"}
+        </button>
+        {refreshJob.data?.status === "completed" && !refreshFailed && <span role="status" className="text-emerald-300">
+          {refreshJob.data.irrelevant ? "Fresh research completed. This company is currently not a match." : "Fresh research saved."}
+        </span>}
+        {refreshFailed && <span role="alert" className="text-rose-300">Refresh failed. Your saved research is still available.{failureReason && ` ${failureReason}`}</span>}
+        {refreshFailed && refreshActivity.isPending && <span role="status">Loading failure details…</span>}
+        {refreshFailed && refreshActivity.isError && <span role="alert" className="text-rose-300">Failure details could not be loaded. <button type="button" disabled={refreshActivity.isFetching} className="min-h-11 underline" onClick={() => void refreshActivity.refetch()}>Retry details</button></span>}
+        {refreshJob.data?.status === "waiting_quota" && <span role="status">Waiting for your daily research allowance.</span>}
+        {refreshPaused && <span role="status">Research refresh is paused.</span>}
+        {refreshJob.data?.status === "cancelled" && <span role="status">Research refresh cancelled.</span>}
+        {(refresh.isError || resumeRefresh.isError) && <span role="alert" className="text-rose-300">{((refresh.error || resumeRefresh.error) as Error)?.message || "Could not refresh research"}</span>}
+        {statusUnavailable && <span role="alert" className="text-rose-300">{refreshJob.error instanceof Error ? refreshJob.error.message : "Refresh status was not recognised."} <button type="button" disabled={refreshJob.isFetching} className="min-h-11 underline" onClick={() => void refreshJob.refetch()}>Retry status check</button></span>}
+      </div>
+
+      <div className="dossier-workbench">
+      <div className="dossier-research" aria-label="Company evidence and research">
+      {/* The fit conclusion stays next to its evidence. */}
       {data.fit && (
-        <div className="mt-5 rounded-r-lg border-l-[3px] border-indigo-400/70 bg-indigo-500/[0.05] px-5 py-4">
-          <h2 className="text-[11.5px] font-bold uppercase tracking-[0.14em] text-indigo-300/90 mb-1.5">
+        <div className="dossier-fit mt-5 rounded-r-lg border-l-[3px] border-indigo-400/70 bg-indigo-500/[0.05] px-5 py-4">
+          <h2 className="text-sm font-semibold text-indigo-300/90 mb-1.5">
             Fit summary
           </h2>
           <p className="text-[13.5px] text-slate-100 leading-relaxed">{data.fit}</p>
@@ -166,6 +246,11 @@ export default function LeadDetail() {
           ))}
         </Section>
       )}
+      </div>
+      <aside className="dossier-relationship" aria-label="Relationship notes and next action">
+        <LeadCrm key={data.email} email={data.email} />
+      </aside>
+      </div>
     </div>
   );
 }
@@ -176,17 +261,17 @@ function CompanyIntelligence({ intelligence }: { intelligence: CompanyIntelligen
   const pains = intelligence.pain_hypotheses || [];
   const trigger = intelligence.outreach_trigger;
   return (
-    <section className="mt-6 overflow-hidden rounded-2xl border border-indigo-400/20 bg-gradient-to-br from-indigo-500/[0.08] via-white/[0.025] to-cyan-500/[0.04]">
+    <section className="dossier-intelligence mt-6 overflow-hidden rounded-2xl border border-indigo-400/20">
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/[0.07] px-5 py-4">
         <div>
           <div className="flex items-center gap-2 text-indigo-300">
             <BrainCircuit className="h-4 w-4" />
-            <h2 className="text-[14px] font-semibold text-white">Company Intelligence</h2>
+            <h2 className="text-[14px] font-semibold text-white">Company intelligence</h2>
           </div>
           <p className="mt-1 text-[12px] text-slate-500">Current company activity, evidence and safe outreach guidance</p>
         </div>
-        <span className="rounded-full border border-indigo-400/20 bg-indigo-500/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-indigo-200">
-          evidence licensed
+        <span className="directory-count">
+          Evidence &amp; signals
         </span>
       </div>
 
@@ -195,7 +280,7 @@ function CompanyIntelligence({ intelligence }: { intelligence: CompanyIntelligen
           {activity.length ? activity.map((item) => (
             <div key={item.event_id} className="rounded-lg border border-white/[0.06] bg-black/10 p-3">
               <p className="text-[12.5px] font-medium text-slate-100">{pretty(item.event_type)}</p>
-              <p className="mt-1 text-[11px] text-slate-500">{displayDate(item.occurred_at)} · {pretty(item.recency)}</p>
+              <p className="mt-1 text-[12px] text-slate-500">{displayDate(item.occurred_at)} · {pretty(item.recency)}</p>
             </div>
           )) : <EmptyIntel text="No activity verified in the last 90 days." />}
         </IntelColumn>
@@ -207,7 +292,7 @@ function CompanyIntelligence({ intelligence }: { intelligence: CompanyIntelligen
                 <p className="text-[12.5px] font-medium text-slate-100">{pretty(signal.signal_type)}</p>
                 <Strength value={signal.strength} />
               </div>
-              <p className="mt-1 text-[11px] text-slate-500">{signal.event_count} event{signal.event_count === 1 ? "" : "s"} · {signal.independent_source_count} source{signal.independent_source_count === 1 ? "" : "s"}</p>
+              <p className="mt-1 text-[12px] text-slate-500">{signal.event_count} event{signal.event_count === 1 ? "" : "s"} · {signal.independent_source_count} source{signal.independent_source_count === 1 ? "" : "s"}</p>
             </div>
           )) : <EmptyIntel text="No current signal reached the scoring threshold." />}
         </IntelColumn>
@@ -224,7 +309,7 @@ function CompanyIntelligence({ intelligence }: { intelligence: CompanyIntelligen
       </div>
 
       <div className="border-t border-white/[0.07] px-5 py-4">
-        <h3 className="text-[12px] font-semibold uppercase tracking-[0.12em] text-slate-400">Pain hypotheses</h3>
+        <h3 className="text-[13px] font-semibold text-slate-400">Pain hypotheses</h3>
         <div className="mt-3 grid gap-3 md:grid-cols-2">
           {pains.length ? pains.map((pain) => <PainCard key={pain.hypothesis_id} pain={pain} />) : (
             <EmptyIntel text="Unknown — no evidence-backed pain hypothesis is available." />
@@ -236,8 +321,8 @@ function CompanyIntelligence({ intelligence }: { intelligence: CompanyIntelligen
 }
 
 function IntelColumn({ icon, title, count, children }: { icon: React.ReactNode; title: string; count: number; children: React.ReactNode }) {
-  return <div className="min-w-0 bg-[#0d111a]/90 p-4">
-    <div className="mb-3 flex items-center gap-2 text-slate-400">{icon}<h3 className="text-[11px] font-bold uppercase tracking-[0.12em]">{title}</h3><span className="ml-auto text-[10px] text-slate-600">{count}</span></div>
+  return <div className="intel-column min-w-0 bg-[#0d111a]/90 p-4">
+    <div className="mb-3 flex items-center gap-2 text-slate-400">{icon}<h3 className="text-[13px] font-semibold">{title}</h3><span className="directory-count ml-auto">{count}</span></div>
     <div className="space-y-2">{children}</div>
   </div>;
 }
@@ -248,20 +333,20 @@ function PainCard({ pain }: { pain: CompanyIntelligenceData["pain_hypotheses"][n
   const verdict = licensed ? pain.verdict : pain.verdict === "BLOCKED" ? "BLOCKED" : "UNKNOWN";
   return <div className="rounded-xl border border-white/[0.07] bg-black/10 p-3.5">
     <div className="flex items-start justify-between gap-3">
-      <div><p className="text-[13px] font-medium text-slate-100">{pretty(pain.pain_type)}</p><p className="mt-1 text-[11.5px] leading-relaxed text-slate-400">{pain.reasoning || "No verified explanation available."}</p></div>
+      <div><p className="text-[13px] font-medium text-slate-100">{pretty(pain.pain_type)}</p><p className="mt-1 text-[12px] leading-relaxed text-slate-400">{pain.reasoning || "No verified explanation available."}</p></div>
       <Strength value={verdict} />
     </div>
-    {licensed && <p className="mt-2 text-[11px] text-slate-500">Confidence {Math.round(pain.confidence * 100)}%</p>}
-    <button onClick={() => setOpen((value) => !value)} className="mt-2 inline-flex items-center gap-1 text-[11.5px] font-medium text-indigo-300 hover:text-indigo-200">
-      Why? {open ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+    {licensed && <p className="mt-2 text-[12px] text-slate-500">Confidence {Math.round(pain.confidence * 100)}%</p>}
+    <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="mt-2 inline-flex min-h-9 items-center gap-1 text-[12px] font-medium text-indigo-300 hover:text-indigo-200">
+      {open ? "Hide evidence" : "Review evidence"} {open ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
     </button>
     {open && <div className="mt-2 space-y-2 border-t border-white/[0.06] pt-2">
-      {pain.blocked_by.map((reason) => <p key={reason} className="text-[11px] text-amber-200/75">Blocked: {reason}</p>)}
+      {pain.blocked_by.map((reason) => <p key={reason} className="text-[12px] text-amber-200/75">Blocked: {reason}</p>)}
       {pain.why.length ? pain.why.map((item) => <a key={item.evidence_id} href={item.source_url} target="_blank" rel="noreferrer" className="block rounded-lg border border-white/[0.05] bg-white/[0.02] p-2.5 hover:border-indigo-400/20">
-        <div className="flex items-center justify-between gap-2"><span className="text-[11px] font-medium text-indigo-300">{item.publisher || item.source_type || "Source"}</span><span className="text-[10px] text-slate-600">{displayDate(item.published_at)}</span></div>
-        {item.title && <p className="mt-1 text-[11.5px] text-slate-200">{item.title}</p>}
-        {item.excerpt && <p className="mt-1 line-clamp-3 text-[11px] leading-relaxed text-slate-500">{item.excerpt}</p>}
-      </a>) : <p className="text-[11px] text-slate-500">Unknown — no supporting source is attached.</p>}
+        <div className="flex items-center justify-between gap-2"><span className="text-[12px] font-medium text-indigo-300">{item.publisher || item.source_type || "Source"}</span><span className="text-[12px] text-slate-600">{displayDate(item.published_at)}</span></div>
+        {item.title && <p className="mt-1 text-[12px] text-slate-200">{item.title}</p>}
+        {item.excerpt && <p className="mt-1 line-clamp-3 text-[12px] leading-relaxed text-slate-500">{item.excerpt}</p>}
+      </a>) : <p className="text-[12px] text-slate-500">Unknown — no supporting source is attached.</p>}
     </div>}
   </div>;
 }
@@ -275,10 +360,10 @@ function Strength({ value }: { value: string }) {
       : normalized === "WEAK_INFERENCE" || normalized === "LOW"
         ? "border-amber-400/20 bg-amber-500/10 text-amber-300"
         : "border-slate-500/20 bg-slate-500/10 text-slate-400";
-  return <span className={`inline-flex shrink-0 rounded-full border px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wide ${cls}`}>{pretty(normalized)}</span>;
+  return <span className={`inline-flex shrink-0 rounded-full border px-2 py-0.5 text-[12px] font-bold uppercase tracking-wide ${cls}`}>{pretty(normalized)}</span>;
 }
 
-function EmptyIntel({ text }: { text: string }) { return <p className="rounded-lg border border-dashed border-white/[0.08] p-3 text-[11.5px] leading-relaxed text-slate-500">{text}</p>; }
+function EmptyIntel({ text }: { text: string }) { return <p className="rounded-lg border border-dashed border-white/[0.08] p-3 text-[12px] leading-relaxed text-slate-500">{text}</p>; }
 function pretty(value: string) { return String(value || "Unknown").split("_").join(" ").toLowerCase().replace(/\b\w/g, (c: string) => c.toUpperCase()); }
 function displayDate(value: string) { if (!value) return "Date unknown"; const date = new Date(value); return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(date); }
 
@@ -305,6 +390,8 @@ function ReasonProof({
           </p>
           {links.length > 0 && (
             <button
+              type="button"
+              aria-expanded={open}
               onClick={() => setOpen((v) => !v)}
               className="mt-1 text-[12px] text-indigo-400 hover:underline"
             >
@@ -331,7 +418,7 @@ function ReasonProof({
                       {url} <ExternalLink className="w-3 h-3 shrink-0" />
                     </a>
                     {claims.filter(Boolean).map((c, j) => (
-                      <p key={j} className="text-[11px] text-slate-500 mt-0.5">{c}</p>
+                      <p key={j} className="text-[12px] text-slate-500 mt-0.5">{c}</p>
                     ))}
                   </li>
                 ))}
@@ -424,7 +511,7 @@ function FactsList({ facts }: { facts: EvidenceFact[] }) {
                     <ConfidenceTag conf={f.confidence} />
                     <span className="text-slate-500">{f.source_type}</span>
                     {f.source_note && (
-                      <span className="text-slate-400 text-[11px]">{f.source_note}</span>
+                      <span className="text-slate-400 text-[12px]">{f.source_note}</span>
                     )}
                   </div>
                 </li>
@@ -445,6 +532,6 @@ function ConfidenceTag({ conf }: { conf: string }) {
       ? "text-amber-300 bg-amber-500/15"
       : "text-slate-300 bg-slate-500/15";
   return (
-    <span className={`rounded px-1.5 py-0.5 text-[10px] uppercase tracking-wide ${cls}`}>{conf}</span>
+    <span className={`rounded px-1.5 py-0.5 text-[12px] uppercase tracking-wide ${cls}`}>{conf}</span>
   );
 }

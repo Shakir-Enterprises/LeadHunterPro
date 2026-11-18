@@ -21,6 +21,12 @@ import re
 
 logger = logging.getLogger(__name__)
 
+# Carrier text-message gateways are not business email inboxes.
+SMS_GATEWAY_DOMAINS = frozenset({
+    "vtext.com", "vzwpix.com", "txt.att.net", "mms.att.net",
+    "tmomail.net", "messaging.sprintpcs.com",
+})
+
 #: The domain grammar, as a string fragment. It has two consumers with
 #: different anchoring needs — a whole-domain test and the domain half of an
 #: address — so it is written once here and anchored where each is built.
@@ -332,6 +338,8 @@ def is_acceptable_email(email: str) -> bool:
     """
     text = (email or "").strip().lower()
     if not is_valid_email_syntax(text):
+        return False
+    if text.rpartition("@")[2] in SMS_GATEWAY_DOMAINS:
         return False
     if text.endswith(_ASSET_SUFFIXES):
         return False

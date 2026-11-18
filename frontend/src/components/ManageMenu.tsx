@@ -15,9 +15,10 @@
 
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, Pencil, Plus, Tag as TagIcon, Trash2, X } from "lucide-react";
+import { Check, Folder, Pencil, Plus, Tag as TagIcon, Trash2, X } from "lucide-react";
 import { api } from "../api/client";
 import { Spinner } from "./StatusChip";
+import { DialogSurface } from "./DialogSurface";
 import type { FoldersOut } from "../types";
 
 type LabelKind = "folder" | "tag";
@@ -128,6 +129,7 @@ export default function ManageMenu({
       return (
         <div key={key} className="flex items-center gap-1 rounded-lg bg-black/25 px-1.5 py-1">
           <input
+            aria-label={`Rename ${renaming.kind}`}
             value={renameValue}
             onChange={(e) => setRenameValue(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && doRename()}
@@ -136,6 +138,8 @@ export default function ManageMenu({
           />
           <button
             onClick={doRename}
+            disabled={renameMut.isPending || !renameValue.trim()}
+            aria-label="Save rename"
             title="Save rename"
             className="rounded p-1 text-indigo-300 hover:text-indigo-100"
           >
@@ -143,6 +147,8 @@ export default function ManageMenu({
           </button>
           <button
             onClick={() => setRenaming(null)}
+            aria-label="Cancel rename"
+            disabled={renameMut.isPending}
             title="Cancel"
             className="rounded p-1 text-slate-400 hover:text-slate-200"
           >
@@ -167,7 +173,7 @@ export default function ManageMenu({
           className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
         >
           <span className={kind === "folder" ? "text-amber-300" : "text-indigo-300"}>
-            {kind === "folder" ? "📁" : <TagIcon className="w-3.5 h-3.5" />}
+            {kind === "folder" ? <Folder className="w-3.5 h-3.5" aria-hidden="true" /> : <TagIcon className="w-3.5 h-3.5" aria-hidden="true" />}
           </span>
           <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-slate-100">
             {label}
@@ -179,6 +185,8 @@ export default function ManageMenu({
         <span className="flex items-center gap-0.5 pr-1.5 opacity-70 group-hover:opacity-100">
           <button
             onClick={() => startRename(kind, label)}
+            aria-label={`Rename ${label}`}
+            disabled={renameMut.isPending || clearMut.isPending}
             title={`Rename ${label}`}
             className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-indigo-300"
           >
@@ -186,6 +194,8 @@ export default function ManageMenu({
           </button>
           <button
             onClick={() => doDelete(kind, label)}
+            aria-label={`Delete ${label} ${kind}`}
+            disabled={renameMut.isPending || clearMut.isPending}
             title={`Delete ${label} (har lead se)`}
             className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-rose-300"
           >
@@ -197,14 +207,9 @@ export default function ManageMenu({
   }
 
   return (
-    <>
-      {/* Click-outside closes the menu. */}
-      <div className="fixed inset-0 z-40" onClick={onClose} />
+    <DialogSurface className="directory-manage-modal" onClose={onClose} labelledBy="manage-folders-title">
       <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="manage-folders-title"
-        className="manage-panel fixed z-50 overflow-y-auto rounded-2xl border border-white/10 bg-[#11151E] p-3 shadow-2xl"
+        className="directory-manage-panel manage-panel"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -217,6 +222,7 @@ export default function ManageMenu({
         {/* New folder — always visible, so the user can SEE the folder exists. */}
         <div className="mt-2 flex items-center gap-1.5">
           <input
+            aria-label="New folder name"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && doCreateFolder()}
@@ -225,6 +231,7 @@ export default function ManageMenu({
           />
           <button
             onClick={doCreateFolder}
+            aria-label="Create folder"
             disabled={createMut.isPending || !newName.trim()}
             title="Folder banao (khaali bhi chalega)"
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-500 disabled:opacity-50"
@@ -240,7 +247,7 @@ export default function ManageMenu({
 
         {/* Folders — the actual mailbox places. */}
         <p className="mt-4 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-indigo-300">
-          📁 Folders
+          <Folder className="w-3.5 h-3.5" aria-hidden="true" /> Folders
         </p>
         <div className="mt-1.5 flex flex-col gap-0.5">
           {folders.map((f) =>
@@ -270,6 +277,6 @@ export default function ManageMenu({
           )}
         </div>
       </div>
-    </>
+    </DialogSurface>
   );
 }

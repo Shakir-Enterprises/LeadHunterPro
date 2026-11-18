@@ -4,6 +4,19 @@ from __future__ import annotations
 
 import pytest
 
+@pytest.fixture(autouse=True)
+def legacy_handler_admin_context():
+    from app.main import app
+    from app.auth.dependencies import get_current_user
+    from app.auth.models import User
+    admin = User(id="fixture-admin", username="fixture-admin", email="admin@example.test",
+                 password_hash="", is_admin=True, created_at="2026-11-17", category="both")
+    app.dependency_overrides[get_current_user] = lambda: admin
+    yield
+    app.dependency_overrides.pop(get_current_user, None)
+
+
+
 from app.engines.source_intelligence.source_models import (
     CrawlStrategy,
     SourcePlannerRequest,

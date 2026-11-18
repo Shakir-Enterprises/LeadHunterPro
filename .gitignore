@@ -67,3 +67,34 @@ tmp/
 # this directory at the start of every run, so never point --basetemp at a real
 # folder and never put anything here you want to keep.
 .pytest_tmp/
+
+# Local audits, private credentials/evidence, and generated test environments
+work/
+outputs/
+.claude/
+.venv*/
+.pytest_cache/
+.ruff_cache/
+.pytest_tmp*/
+
+# Runtime database sidecars, encrypted backups, and scratch source copies
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.enc
+*.bak
+
+# Safe checked-in examples contain placeholders only
+!.env.example
+!**/.env.example
+
+# Non-runtime source backups and unfinished tenant snapshots
+*.bak.*
+*.tenant
+
+# Actual seller identity and targeting configuration stays on the private host
+backend/company_profile.json

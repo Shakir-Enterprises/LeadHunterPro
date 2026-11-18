@@ -1,89 +1,41 @@
-# Gmail OAuth Setup (Phase E2 — Connect Gmail)
+# Gmail OAuth setup
 
-LeadHunter Pro sends email through the user's own Gmail via Google's official
-OAuth flow. **No Gmail password is ever seen or stored** — only an OAuth token
-with the `gmail.send` permission, encrypted at rest (Fernet).
+The current application requests `openid`, `email`, `profile`, `gmail.send`, `gmail.readonly` and `gmail.modify`. These identify the connected account, send messages, support reply detection and inbox reading, and allow inbox actions such as marking read/unread, starring and trashing. Earlier send-only connections may need reconnection to grant the additional permissions. Gmail passwords are not used in this OAuth flow; stored tokens are encrypted at rest.
 
-The operator (you) must create a Google Cloud project once, with your own
-Google account. Total time: ~10 minutes, free.
+## Configure the Google project
 
-## 1. Create the project
+1. Create or select the operator's Google Cloud project and enable the Gmail API.
+2. Configure the OAuth consent screen with the application's actual identity, support address, privacy policy and terms. Declare the scopes requested by `app/email_accounts/google.py`; the consent description must cover the enabled inbox and sending features.
+3. For a project in Testing mode, add the intended users as test users. Check Google's current audience, user-limit and token-expiration requirements. Verification and production publishing are separate operator decisions; this repository does not establish their current approval status or assessment cost.
+4. Create an OAuth client of type Web application. Set its authorized redirect URI to the exact value formed from `PUBLIC_BASE_URL` plus `/api/v1/email-accounts/google/callback`. For the current production domain, that is `https://leadhuntarpro.online/api/v1/email-accounts/google/callback`.
 
-1. Go to <https://console.cloud.google.com/> → **Create project** (e.g. "LeadHunter Pro").
-2. Billing is NOT required for OAuth or the Gmail API.
+See [Google's Gmail scope reference](https://developers.google.com/workspace/gmail/api/auth/scopes) and current Google Cloud verification guidance before offering the integration publicly. Some requested scopes are restricted and may require additional verification or assessment.
 
-## 2. Enable the Gmail API
+## Configure the host privately
 
-1. In the project, open **APIs & Services → Library**.
-2. Search **Gmail API** → **Enable**.
+The production systemd services load `/opt/leadhunter/.env`. Set these values there, using the credentials for the selected Google project and the actual HTTPS origin:
 
-## 3. Configure the OAuth consent screen
-
-1. **APIs & Services → OAuth consent screen**.
-2. User type: **External** → Create.
-3. App name: `LeadHunter Pro`; support email: yours.
-4. **Scopes** → add: `.../auth/gmail.send` (and the openid/email/profile that
-   come with it). Leave the rest default.
-5. **Test users** → **+ Add users"** → add every Gmail that will connect
-   (up to 100 in Testing mode).
-
-> **Testing mode is fine for private use.** Google's restricted-scope
-> verification (CASA Tier 2 assessment, paid) is only needed before
-> onboarding the general public. In Testing mode refresh tokens expire after
-> 7 days — a connected Gmail just needs a one-click reconnect weekly.
-> (Phase E6 covers going to production.)
-
-## 4. Create the OAuth client
-
-1. **APIs & Services → Credentials → + Create credentials → OAuth client ID**.
-2. Application type: **Web application**.
-3. **Authorized redirect URIs** — add EXACTLY:
-   ```
-   https://leadhuntarpro.online/api/v1/email-accounts/google/callback
-   ```
-4. Create → copy the **Client ID** and **Client secret**.
-
-## 5. Put the credentials on the server
-
-In `/opt/leadhunter/backend/.env` on the EC2 instance:
-
-```
-GOOGLE_CLIENT_ID=<paste client id>.apps.googleusercontent.com
-GOOGLE_CLIENT_SECRET=<paste client secret>
+```text
+GOOGLE_CLIENT_ID=REPLACE_WITH_CLIENT_ID.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=REPLACE_WITH_CLIENT_SECRET
+PUBLIC_BASE_URL=https://YOUR_DOMAIN
+EMAIL_TOKEN_KEY=REPLACE_WITH_GENERATED_FERNET_KEY
 ```
 
-Optional but recommended — decouples token encryption from the JWT secret (by
-default the Fernet key is derived from `AUTH_SECRET_KEY`; rotating that secret
-would make stored tokens unreadable):
+For local development, the application reads `backend/.env`. Keep credential values and token files outside Git and public web directories.
 
-```
-EMAIL_TOKEN_KEY=<any random url-safe base64 string, keep it stable>
-```
+Generate a Fernet key with the installed runtime:
 
-Generate one with:
-
-```
+```bash
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-Then restart the service:
+Keep `EMAIL_TOKEN_KEY` stable once accounts are connected. When it is unset, token encryption derives its key from `AUTH_SECRET_KEY`; rotating that authentication secret would then make stored tokens unreadable. Changing an existing encryption key requires a separate credential-migration plan.
 
-```
-sudo systemctl restart leadhunter
-```
+Apply environment changes through the reviewed maintenance procedure after confirming research and preparation are idle. A main-service restart can interrupt active work.
 
-## 6. Connect in the app
+## Connect and verify
 
-Settings → **Email accounts** → **+ Connect Gmail** → Google's consent page →
-approve → back in LeadHunter Pro → **Send test** to prove the link end-to-end.
+Sign in on the HTTPS site, then use Settings → Email accounts → Connect Gmail and review Google's requested permissions. Confirm the connected account's identity and granted capabilities using protected read-only account details. Keep tokens, mailbox data and private record exports outside release evidence intended for publication.
 
-## Sending limits (why the scheduler stays conservative)
-
-| Account type       | Gmail limit |
-|--------------------|-------------|
-| Free @gmail.com    | 500/day     |
-| Google Workspace   | 2,000/day   |
-
-These are Google's hard limits — new accounts that jump to volume land in
-spam or get suspended. Phase E3's scheduler caps well below them
-(~30–50/day/account) with randomized delays.
+A connection check does not prove a business send or inbox modification. Sending a test email, changing a message, disconnecting an existing sender or completing a public-verification demonstration requires its own authorized scope. Preserve delivery holds and the recorded identities of historical senders.

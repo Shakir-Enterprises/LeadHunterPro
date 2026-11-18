@@ -1,4 +1,4 @@
-"""Auth system tests — signup, login, JWT, password reset, admin guard."""
+"""Auth system tests â€” signup, login, JWT, password reset, admin guard."""
 
 import tempfile
 from pathlib import Path
@@ -11,6 +11,8 @@ from app.auth.jwt import create_access_token, decode_access_token
 from app.auth.models import UserStore
 from app.api.v1.auth import router as auth_router
 
+PASSWORD = "Rainy mountains at sunrise!"
+NEW_PASSWORD = "Quiet forests after midnight!"
 
 @pytest.fixture()
 def tmp_user_store(tmp_path):
@@ -33,7 +35,7 @@ def client(tmp_user_store, tmp_path, monkeypatch):
     import app.auth.dependencies as deps
     monkeypatch.setattr(deps, "_user_store", lambda: tmp_user_store)
 
-    # login/signup/logout record activity via the get_activity() singleton —
+    # login/signup/logout record activity via the get_activity() singleton â€”
     # point it at the SAME temp db, or every test run pollutes the real one.
     from app.auth.activity import ActivityStore
     import app.auth.activity as activity_module
@@ -97,7 +99,7 @@ class TestUserStore:
     def test_legacy_db_gains_name_column_and_backfills(self, tmp_path):
         """A users table created BEFORE the name column: booting the store
         ALTERs it in and backfills NON-admin rows from their username's first
-        letters — the admin row is left alone (its UI falls back to username)."""
+        letters â€” the admin row is left alone (its UI falls back to username)."""
         import sqlite3
         db = str(tmp_path / "legacy_users.db")
         conn = sqlite3.connect(db)
@@ -146,21 +148,21 @@ class TestUserStore:
 
     def test_reset_password(self, tmp_user_store):
         tmp_user_store.create("eve", "eve@example.com", "old_pass")
-        assert tmp_user_store.reset_password("eve", "new_pass") is True
-        assert tmp_user_store.verify_password("eve", "new_pass") is not None
+        assert tmp_user_store.reset_password("eve", NEW_PASSWORD) is True
+        assert tmp_user_store.verify_password("eve", NEW_PASSWORD) is not None
         assert tmp_user_store.verify_password("eve", "old_pass") is None
 
     def test_reset_nonexistent(self, tmp_user_store):
         assert tmp_user_store.reset_password("nobody", "pass") is False
 
     def test_ensure_admin_creates(self, tmp_user_store):
-        admin = tmp_user_store.ensure_admin()
+        admin = tmp_user_store.ensure_admin(password=PASSWORD)
         assert admin.username == "admin4269"
         assert admin.is_admin is True
 
     def test_ensure_admin_idempotent(self, tmp_user_store):
-        a1 = tmp_user_store.ensure_admin()
-        a2 = tmp_user_store.ensure_admin()
+        a1 = tmp_user_store.ensure_admin(password=PASSWORD)
+        a2 = tmp_user_store.ensure_admin(password=NEW_PASSWORD)
         assert a1.id == a2.id
 
 
@@ -169,7 +171,7 @@ class TestSignupEndpoint:
         res = client.post("/api/v1/auth/signup", json={
             "username": "newuser",
             "email": "new@example.com",
-            "password": "pass123",
+            "password": PASSWORD,
         })
         assert res.status_code == 201
         data = res.json()
@@ -180,38 +182,38 @@ class TestSignupEndpoint:
         client.post("/api/v1/auth/signup", json={
             "username": "dupe",
             "email": "a@example.com",
-            "password": "pass",
+            "password": PASSWORD,
         })
         res = client.post("/api/v1/auth/signup", json={
             "username": "dupe",
             "email": "b@example.com",
-            "password": "pass",
+            "password": PASSWORD,
         })
         assert res.status_code == 409
 
     def test_signup_one_account_per_email(self, client):
-        """A DIFFERENT username but the SAME email must still be refused —
+        """A DIFFERENT username but the SAME email must still be refused â€”
         one email = one account, no shadow accounts."""
         client.post("/api/v1/auth/signup", json={
             "username": "first",
             "email": "shared@example.com",
-            "password": "pass123",
+            "password": PASSWORD,
         })
         res = client.post("/api/v1/auth/signup", json={
             "username": "second",
-            "email": "SHARED@example.com",  # case-insensitive — emails are lowered
-            "password": "pass123",
+            "email": "SHARED@example.com",  # case-insensitive â€” emails are lowered
+            "password": PASSWORD,
         })
         assert res.status_code == 409
         assert "email" in res.json()["detail"].lower()
 
     def test_signup_records_name_and_token_carries_it(self, client):
-        """The signup form asks for a full name — it must survive into the
+        """The signup form asks for a full name â€” it must survive into the
         account row, the response, and the JWT (the topbar reads the claim)."""
         res = client.post("/api/v1/auth/signup", json={
             "username": "nameduser",
             "email": "named@example.com",
-            "password": "pass123",
+            "password": PASSWORD,
             "name": "Skye Schooly",
         })
         assert res.status_code == 201
@@ -226,12 +228,12 @@ class TestSignupEndpoint:
         assert me["name"] == "Skye Schooly"
 
     def test_signup_without_name_derives_it_from_username(self, client):
-        """API clients may omit the name — the account still gets a display
+        """API clients may omit the name â€” the account still gets a display
         name from the username's first letters ("fieldguy" -> "Fieldguy")."""
         res = client.post("/api/v1/auth/signup", json={
             "username": "fieldguy",
             "email": "field@example.com",
-            "password": "pass123",
+            "password": PASSWORD,
         })
         assert res.status_code == 201
         assert res.json()["name"] == "Fieldguy"
@@ -242,11 +244,11 @@ class TestLoginEndpoint:
         client.post("/api/v1/auth/signup", json={
             "username": "logintest",
             "email": "login@example.com",
-            "password": "mypassword",
+            "password": PASSWORD,
         })
         res = client.post("/api/v1/auth/login", json={
             "username": "logintest",
-            "password": "mypassword",
+            "password": PASSWORD,
         })
         assert res.status_code == 200
         data = res.json()
@@ -257,7 +259,7 @@ class TestLoginEndpoint:
         client.post("/api/v1/auth/signup", json={
             "username": "wrongpw",
             "email": "wp@example.com",
-            "password": "correct",
+            "password": PASSWORD,
         })
         res = client.post("/api/v1/auth/login", json={
             "username": "wrongpw",
@@ -268,31 +270,31 @@ class TestLoginEndpoint:
     def test_login_nonexistent(self, client):
         res = client.post("/api/v1/auth/login", json={
             "username": "ghost",
-            "password": "pass",
+            "password": PASSWORD,
         })
         assert res.status_code == 401
 
 
 class TestResetPasswordEndpoint:
-    def test_reset_success(self, client):
+    def test_username_only_reset_is_rejected(self, client):
         client.post("/api/v1/auth/signup", json={
             "username": "resetme",
             "email": "reset@example.com",
-            "password": "oldpw",
+            "password": PASSWORD,
         })
         res = client.post("/api/v1/auth/reset-password", json={
             "username": "resetme",
-            "new_password": "newpw",
+            "new_password": NEW_PASSWORD,
         })
-        assert res.status_code == 200
-        assert res.json()["success"] is True
+        assert res.status_code == 422
+        assert client.post("/api/v1/auth/login", json={"username": "resetme", "password": PASSWORD}).status_code == 200
 
     def test_reset_nonexistent(self, client):
         res = client.post("/api/v1/auth/reset-password", json={
             "username": "nobody",
-            "new_password": "password",
+            "new_password": NEW_PASSWORD,
         })
-        assert res.status_code == 404
+        assert res.status_code == 422
 
 
 class TestMeEndpoint:
@@ -300,7 +302,7 @@ class TestMeEndpoint:
         signup = client.post("/api/v1/auth/signup", json={
             "username": "metest",
             "email": "me@example.com",
-            "password": "pass",
+            "password": PASSWORD,
         })
         token = signup.json()["token"]
         res = client.get("/api/v1/auth/me", headers={

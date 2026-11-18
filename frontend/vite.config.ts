@@ -10,13 +10,14 @@ const API_TARGET = process.env.VITE_API_TARGET || "http://127.0.0.1:8000";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
-    // Recharts is a heavy dependency used ONLY by the Dashboard analytics —
-    // split it into its own chunk so the login/leads screens (the daily-use
-    // path) keep a small first-load bundle; the chart chunk loads in parallel
-    // once the Dashboard opens.
+    // Assign React first so shared runtime dependencies do not pull the chart
+    // bundle into every route. Analytics loads when Research insights opens.
     rollupOptions: {
       output: {
-        manualChunks: { recharts: ["recharts"] },
+        manualChunks: {
+          "react-vendor": ["react", "react-dom", "react-dom/client", "react-router-dom"],
+          recharts: ["recharts"],
+        },
       },
     },
   },

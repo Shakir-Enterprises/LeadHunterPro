@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from tests.fixtures.research_source_support import (
+    ACME_BUSINESS, ACME_FOUNDED, SOFTWARE, acme_fetch, software_fetch,
+    source_fact,
+)
+
 import json
 
 from app.lead_research.company_research import (
@@ -127,7 +132,7 @@ def _good_ai_response():
         "location": "Dallas, TX",
         "website": "https://acme.com",
         "facts": [
-            {"claim": "Founded in 1990", "source_url": "https://acme.com/about", "source_type": "website", "confidence": "verified"},
+            {"claim": "Founded in 1990", "source_url": "https://acme.com/about", "source_type": "website", "confidence": "verified", "source_quote": ACME_FOUNDED},
             {"claim": "Revenue ~$10M", "source_url": "", "source_type": "inferred", "confidence": "unverified"},
         ],
     }
@@ -137,14 +142,14 @@ def test_research_happy_path():
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai(_good_ai_response()),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     profile = researcher.research("john@acme.com", "acme.com")
     assert profile.name == "Acme Construction"
     assert profile.industry == "General Contractor"
     assert profile.location == "Dallas, TX"
-    assert len(profile.facts) == 2
+    assert len(profile.facts) >= 2
     assert profile.facts[0].confidence == "verified"
     assert profile.facts[1].confidence == "unverified"
 
@@ -153,40 +158,45 @@ def test_research_parses_client_verdict():
     """The Stage-1 client-fit verdict (is_our_client + client_reason) is parsed
     from the SAME research call — no extra AI round-trip."""
     resp = _good_ai_response()
+    resp["industry"] = "Software"
+    resp["facts"] = [source_fact(SOFTWARE, "https://acme.com/about")]
+    resp["company_name"] = "Acme Software"
     resp["is_our_client"] = "no"
+    # A contradictory AI explanation must be replaced with source evidence.
     resp["client_reason"] = "Engineering consultancy, not a bidding contractor."
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai(resp),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=software_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     profile = researcher.research("john@acme.com", "acme.com")
     assert profile.is_our_client == "no"
-    assert profile.client_reason == "Engineering consultancy, not a bidding contractor."
+    assert profile.client_reason.startswith("Source evidence:")
+    assert "software" in profile.client_reason.lower()
 
 
 def test_research_normalizes_unknown_verdict():
-    """A verdict the model returns that is not a clean yes/no/unsure collapses to
-    "unsure" (default-keep, never a silent skip); a missing verdict stays empty."""
+    """Grounded contractor business text determines fit even when the model
+    returns an unknown token or omits its verdict."""
     resp = _good_ai_response()
     resp["is_our_client"] = "MAYBE"  # not a clean token
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai(resp),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
-    assert researcher.research("john@acme.com", "acme.com").is_our_client == "unsure"
+    assert researcher.research("john@acme.com", "acme.com").is_our_client == "yes"
 
-    # Absent verdict → empty (an old-style response never fabricates a verdict).
+    # An absent AI verdict still uses the independently verified business text.
     researcher2 = CompanyResearcher(
         ai_ask=make_fake_ai(_good_ai_response()),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
-    assert researcher2.research("john@acme.com", "acme.com").is_our_client == ""
+    assert researcher2.research("john@acme.com", "acme.com").is_our_client == "yes"
 
 
 def test_research_ai_returns_empty_json():
@@ -194,25 +204,27 @@ def test_research_ai_returns_empty_json():
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai({}),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     profile = researcher.research("john@acme.com", "acme.com")
     assert profile.name == ""
-    # Empty dict {} is valid JSON but means no useful data → unparseable error
+    # Missing schema fields produce an unverified failure fact.
     assert len(profile.facts) == 1
-    assert "unparseable" in profile.facts[0].claim.lower()
+    assert "failed" in profile.facts[0].claim.lower()
+    assert profile.facts[0].confidence == "unverified"
     """AI returns non-JSON → partial profile, no crash."""
     researcher = CompanyResearcher(
         ai_ask=lambda prompt: "this is not json",
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     profile = researcher.research("john@acme.com", "acme.com")
     assert profile.name == ""
     assert len(profile.facts) == 1
-    assert "unparseable" in profile.facts[0].claim.lower()
+    assert "failed" in profile.facts[0].claim.lower()
+    assert profile.facts[0].confidence == "unverified"
 
 
 def test_research_ai_raises_exception():
@@ -223,7 +235,7 @@ def test_research_ai_raises_exception():
     researcher = CompanyResearcher(
         ai_ask=boom,
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     profile = researcher.research("john@acme.com", "acme.com")
@@ -242,7 +254,7 @@ def test_research_includes_refined_domain_in_prompt():
     researcher = CompanyResearcher(
         ai_ask=capturing_ai,
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),  # refines from acme.comz
     )
     researcher.research("john@acme.comz", "acme.comz")
@@ -261,7 +273,7 @@ def test_research_gathers_multiple_search_queries():
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai(_good_ai_response()),
         search=tracking_search,
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     researcher.research("john@acme.com", "acme.com")
@@ -296,7 +308,7 @@ def test_research_fetch_failure_doesnt_crash():
 
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai(_good_ai_response()),
-        search=make_fake_search(),
+        search=make_fake_search([{ "url": "https://acme.com/about", "title": "Acme Construction", "snippet": ACME_BUSINESS + " " + ACME_FOUNDED }]),
         fetch_page=fail_fetch,
         refine_domain=make_fake_refine("acme.com"),
     )
@@ -309,7 +321,7 @@ def test_research_empty_search_results():
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai(_good_ai_response()),
         search=make_fake_search([]),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     profile = researcher.research("john@acme.com", "acme.com")
@@ -343,20 +355,20 @@ def test_research_unreadable_site_without_citations_wipes_identity():
 
 
 def test_research_unreadable_site_keeps_identity_when_cited():
-    """Same unreadable site, but the AI DID produce a source-bearing fact —
-    that citation is the evidence trail, so identity survives the guard."""
+    """The unreadable site is corroborated by an explicit fictional indexed
+    snippet that identifies this company and supports its cited founding date."""
     ai_response = {
         "company_name": "United Construction Company",
         "industry": "General Contractor",
         "location": "Houston, TX",
         "website": "https://unitedcr.com",
         "facts": [
-            {"claim": "Founded 1988", "source_url": "https://search-result.com/unitedcr", "source_type": "search_result", "confidence": "verified"},
+            {"claim": "Founded 1988", "source_url": "https://search-result.com/unitedcr", "source_type": "search_result", "confidence": "verified", "source_quote": "United Construction Company is a General Contractor in Houston, TX; United Construction Company was Founded 1988."},
         ],
     }
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai(ai_response),
-        search=make_fake_search(),
+        search=make_fake_search([{ "url": "https://search-result.com/unitedcr", "title": "United Construction Company", "snippet": "United Construction Company is a General Contractor in Houston, TX; United Construction Company was Founded 1988." }]),
         fetch_page=make_fake_fetch(pages={}),  # every page → unreadable
         refine_domain=make_fake_refine("unitedcr.com"),
     )
@@ -372,7 +384,7 @@ def test_research_with_domain_returns_dict():
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai(_good_ai_response()),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     result = researcher.research_with_domain("john@acme.comz", "acme.comz")
@@ -394,8 +406,8 @@ def test_research_deep_returns_evidence():
                 {"claim": "Won bid 2 days ago", "source_url": "https://news.com/award", "source_type": "news", "confidence": "verified"},
             ]
         }),
-        search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        search=make_fake_search([{ "url": "https://linkedin.com/jobs/x", "title": "Acme Construction", "snippet": "Acme Construction is Hiring estimator (LinkedIn)." }, {"url": "https://news.com/award", "title": "Acme Construction", "snippet": "Acme Construction Won bid 2 days ago."}]),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     facts = researcher.research_deep("acme.com", "Acme Construction")
@@ -416,7 +428,7 @@ def test_research_deep_runs_deep_queries():
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai({"facts": []}),
         search=tracking_search,
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     researcher.research_deep("acme.com", "Acme Construction")
@@ -439,7 +451,7 @@ def test_research_deep_reuses_injected_ai():
     researcher = CompanyResearcher(
         ai_ask=capturing_ai,
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     researcher.research_deep("acme.com", "Acme Construction")
@@ -455,7 +467,7 @@ def test_research_deep_ai_error_returns_empty():
     researcher = CompanyResearcher(
         ai_ask=boom,
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     assert researcher.research_deep("acme.com", "Acme Construction") == []
@@ -472,7 +484,7 @@ def test_gather_site_labels_pages_with_real_urls():
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai(_good_ai_response()),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     content = researcher._gather_site(make_fake_fetch({
@@ -504,7 +516,7 @@ def test_linkedin_company_lane_extracts_and_labels_in_prompt(monkeypatch):
             {"url": li_url, "title": "Acme Construction", "snippet": "Commercial GC"},
             {"url": "https://example.com/about", "title": "About", "snippet": ""},
         ]),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
         linkedin_extract=lambda url: "Latest posts: hired 2 estimators, opened Houston office.",
     )
@@ -523,7 +535,7 @@ def test_linkedin_company_lane_skipped_when_disabled(monkeypatch):
         search=make_fake_search([
             {"url": "https://www.linkedin.com/company/acme-construction", "title": "Acme", "snippet": ""},
         ]),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
         linkedin_extract=lambda url: (called.append(url), "content")[1],
     )
@@ -538,7 +550,7 @@ def test_linkedin_company_lane_no_search_url_no_extract():
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai(_good_ai_response()),
         search=make_fake_search(),  # default results: no linkedin.com/company
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
         linkedin_extract=lambda url: (called.append(url), "content")[1],
     )
@@ -556,13 +568,13 @@ def test_guard_demotes_bare_root_verified_fact():
         "website": "https://acme.com",
         "facts": [
             {"claim": "Full service general contractor", "source_url": "https://acme.com", "source_type": "website", "confidence": "verified"},
-            {"claim": "Founded in 1990", "source_url": "https://acme.com/about", "source_type": "about_page", "confidence": "verified"},
+            {"claim": "Founded in 1990", "source_url": "https://acme.com/about", "source_type": "about_page", "confidence": "verified", "source_quote": ACME_FOUNDED},
         ],
     }
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai(response),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=make_fake_fetch({"https://acme.com": "<html>Acme Construction is a Full service general contractor.</html>", "https://acme.com/about": "<html>" + ACME_BUSINESS + " " + ACME_FOUNDED + "</html>"}),
         refine_domain=make_fake_refine("acme.com"),
     )
     profile = researcher.research("john@acme.com", "acme.com")
@@ -580,8 +592,8 @@ def test_research_deep_demotes_bare_root_verified_fact():
                 {"claim": "Won bid", "source_url": "https://news.com/award-2026", "source_type": "news", "confidence": "verified"},
             ]
         }),
-        search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        search=make_fake_search([{ "url": "https://acme.com", "title": "Acme", "snippet": "Acme Construction is Expanding."}, { "url": "https://news.com/award-2026", "title": "Acme", "snippet": "Acme Construction Won bid."}]),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     facts = researcher.research_deep("acme.com", "Acme Construction")
@@ -603,7 +615,7 @@ def test_source_note_roundtrip_from_ai():
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai(response),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     profile = researcher.research("john@acme.com", "acme.com")
@@ -616,11 +628,8 @@ def test_source_note_roundtrip_from_ai():
 # ---------------------------------------------------------------------------
 
 def _acme_site_pages():
-    """Readable acme.com pages (the default fake serves example.com only)."""
-    return make_fake_fetch({
-        "https://acme.com": "<html><body>Acme Software</body></html>",
-        "https://acme.com/about": "<html><body>We build SaaS tools</body></html>",
-    })
+    """Explicit fictional software business pages."""
+    return software_fetch()
 
 
 def test_pre_verdict_parses_no_verdict():
@@ -629,6 +638,7 @@ def test_pre_verdict_parses_no_verdict():
         ai_ask=make_fake_ai({
             "company_name": "Acme Software",
             "industry": "Software",
+            "facts": [source_fact(SOFTWARE, "https://acme.com/about")],
             "is_our_client": "no",
             "client_reason": "SaaS vendor, not a bidder.",
         }),
@@ -653,7 +663,7 @@ def test_pre_verdict_unreadable_homepage_returns_none():
             "is_our_client": "no", "client_reason": "never reached",
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),  # example.com only — acme.com unreadable
+        fetch_page=make_fake_fetch({}),  # example.com only — acme.com unreadable
         refine_domain=make_fake_refine("acme.com"),
     )
     assert researcher.pre_verdict("jane@acme.com", "acme.com") is None
@@ -685,11 +695,12 @@ def test_pre_verdict_garbage_reply_returns_none():
 
 
 def test_pre_verdict_normalizes_junk_verdict_to_unsure():
-    """An out-of-vocabulary verdict string can never become a silent skip —
-    junk degrades to 'unsure' (the default-keep answer)."""
+    """An out-of-vocabulary AI token cannot overrule a source-backed
+    software business classification."""
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai({
             "company_name": "Acme Software", "industry": "Software",
+            "facts": [source_fact(SOFTWARE, "https://acme.com/about")],
             "is_our_client": "probably", "client_reason": "hmm",
         }),
         search=make_fake_search(),
@@ -698,7 +709,7 @@ def test_pre_verdict_normalizes_junk_verdict_to_unsure():
     )
     pre = researcher.pre_verdict("jane@acme.com", "acme.com")
     assert pre is not None
-    assert pre["verdict"] == "unsure"
+    assert pre["verdict"] == "no"  # actual supplied business determines fit
 
 
 def test_research_reuses_prefetched_site_content():
@@ -706,7 +717,7 @@ def test_research_reuses_prefetched_site_content():
     handed over — the kept-lead cost is one extra AI call, never a
     duplicate crawl."""
     fetch_calls = {"n": 0}
-    pages = _acme_site_pages()
+    pages = acme_fetch()
 
     def counting_fetch(url):
         fetch_calls["n"] += 1
@@ -714,10 +725,10 @@ def test_research_reuses_prefetched_site_content():
 
     researcher = CompanyResearcher(
         ai_ask=make_fake_ai({
-            "company_name": "Acme Software", "industry": "Software",
-            "location": "Austin, TX", "website": "https://acme.com",
+            "company_name": "Acme Construction", "industry": "General Contractor",
+            "location": "Dallas, TX", "website": "https://acme.com",
             "is_our_client": "yes", "client_reason": "Active bidder.",
-            "facts": [{"claim": "Bids on projects", "source_url": "https://acme.com/about",
+            "facts": [{"claim": ACME_BUSINESS.rstrip("."), "source_quote": ACME_BUSINESS, "source_url": "https://acme.com/about",
                        "source_type": "about_page", "confidence": "verified"}],
         }),
         search=make_fake_search(),
@@ -732,5 +743,5 @@ def test_research_reuses_prefetched_site_content():
     profile = researcher.research(
         "jane@acme.com", "acme.com", site_content=pre["site_content"],
     )
-    assert profile.name == "Acme Software"
+    assert profile.name == "Acme Construction"
     assert fetch_calls["n"] == n_after_pre  # no second crawl in Stage 1

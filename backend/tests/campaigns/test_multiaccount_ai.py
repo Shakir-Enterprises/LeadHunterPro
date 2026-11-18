@@ -14,6 +14,10 @@ sends the plain template and never blocks).
 
 from __future__ import annotations
 
+from tests.fixtures.campaign_answer import (
+    NEWS_QUOTE, PERSON_QUOTE, grounded_dossier,
+)
+
 from datetime import datetime, timedelta, timezone
 
 import requests
@@ -31,7 +35,14 @@ from app.lead_research.models import AIEvidence, CompanyProfile, LeadDossier, Pe
 from app.lead_research.service import LeadResearchStore
 from app.main import app
 
-from tests.campaigns.test_campaigns import NOW, Clock, _dossier, _http_error
+from tests.campaigns.test_campaigns import NOW, Clock, _dossier as _legacy_dossier, _http_error
+
+
+NOW = NOW.replace(hour=16, minute=0, second=0, microsecond=0)
+
+
+def _dossier(email, company="Acme Corp", person="Jane Smith"):
+    return grounded_dossier(_legacy_dossier(email, company=company, person=person))
 
 
 def test_safe_signal_trigger_bypasses_ai():
@@ -39,7 +50,7 @@ def test_safe_signal_trigger_bypasses_ai():
     dossier.signal_intelligence = {
         "outreach_trigger": {
             "strength": "weak_inference",
-            "wording": "As bid volume picks up, flexible estimating support can help.",
+            "wording": "Saw Acme broke ground on the Riverside job.",
         }
     }
     calls = []
@@ -49,7 +60,7 @@ def test_safe_signal_trigger_bypasses_ai():
         raise AssertionError("approved deterministic trigger must bypass AI")
 
     assert personalize.generate_hook(ask, dossier) == (
-        "As bid volume picks up, flexible estimating support can help."
+        "Saw Acme broke ground on the Riverside job."
     )
     assert calls == []
 
@@ -86,6 +97,10 @@ def _setup(tmp_path, monkeypatch, *, accounts: int = 2, ai_ask=None,
             token_expires_at=_iso(NOW + timedelta(days=30)))
         account_ids.append(email_store.list_for_user(user.id)[i]["id"])
 
+    # Queue timestamps and the scheduler share the same controlled clock.
+    import app.campaigns.store as campaign_store_module
+    task_clock = clock or Clock(NOW)
+    monkeypatch.setattr(campaign_store_module, "_now", lambda: _iso(task_clock()))
     campaign_store = CampaignStore(db_path=str(tmp_path / "campaigns.db"))
     monkeypatch.setattr(campaigns_api, "get_campaign_store",
                         lambda: campaign_store)
@@ -102,7 +117,7 @@ def _setup(tmp_path, monkeypatch, *, accounts: int = 2, ai_ask=None,
 
     sched = CampaignScheduler(
         campaign_store, email_store, lead_store,
-        clock=clock or Clock(), rng=lambda a, b: b, ai_ask=ai_ask,
+        clock=task_clock, rng=lambda a, b: b, ai_ask=ai_ask,
     )
     return {"client": client, "user": user, "email_store": email_store,
             "account_ids": account_ids, "store": campaign_store,
@@ -120,7 +135,7 @@ def _make_campaign(ctx, *, emails, account_ids=None, ai_personalize=False,
         body="Hi {{first_name}}, saw {{company_name}}.",
         emails=list(emails),
         start_at=_iso(NOW - timedelta(minutes=1)),
-        daily_limit=daily_limit, delay_min_s=0, delay_max_s=0,
+        daily_limit=daily_limit, delay_min_s=20, delay_max_s=20,
         account_ids=(account_ids or ctx["account_ids"])[1:],
         ai_personalize=ai_personalize,
         followups=followups,
@@ -229,14 +244,16 @@ def _dossier_with_evidence() -> LeadDossier:
     d = _dossier("jane@acme.com")
     d.company.facts = [
         AIEvidence(claim="Acme broke ground on the Riverside mixed-use job",
-                   source_url="https://acme.com/news", confidence="verified"),
+                   source_url="https://acme.com/news", confidence="verified",
+                   source_quote=NEWS_QUOTE, verification_method="source_text"),
         AIEvidence(claim="maybe expanding to Austin",
                    source_url="", confidence="unverified"),
     ]
     d.person.evidence = [
         AIEvidence(claim="Jane spoke at the Dallas Builders Summit",
                    source_url="https://acme.com/team",
-                   confidence="verified"),
+                   confidence="verified", source_quote=PERSON_QUOTE,
+                   verification_method="source_text"),
     ]
     return d
 
@@ -326,10 +343,10 @@ def test_personalize_generate_hook():
 
     def ask(prompt):
         calls.append(prompt)
-        return "Saw Acme broke ground on the Riverside job."
+        return "Saw Acme broke ground on the Riverside mixed-use job."
 
     hook = personalize.generate_hook(ask, _dossier_with_evidence())
-    assert hook == "Saw Acme broke ground on the Riverside job."
+    assert hook == "Saw Acme broke ground on the Riverside mixed-use job."
     assert len(calls) == 1
 
 
@@ -342,6 +359,7 @@ def test_scheduler_spreads_sends_across_accounts(tmp_path, monkeypatch):
     sent = _capture_send(monkeypatch)
     c = _make_campaign(ctx, emails=[f"l{i}@x.com" for i in range(4)])
     ctx["sched"].run_once()
+    ctx["sched"]._clock.advance(21)
     ctx["sched"].run_once()  # zero delay -> a second send this same instant
     assert len(sent) == 2
     used = {s["from_email"] for s in sent}
@@ -356,6 +374,7 @@ def test_scheduler_dead_account_steps_aside(tmp_path, monkeypatch):
                                    "revoked")
     c = _make_campaign(ctx, emails=[f"l{i}@x.com" for i in range(2)])
     ctx["sched"].run_once()
+    ctx["sched"]._clock.advance(21)
     ctx["sched"].run_once()
     # All sends went via the healthy account; the campaign finished healthy
     # (never paused for the dead one).
@@ -383,11 +402,12 @@ def test_scheduler_429_on_one_account_others_continue(tmp_path, monkeypatch):
     ctx = _setup(tmp_path, monkeypatch)
     sent = _capture_send(monkeypatch, fail_for=("sender1@gmail.com",))
     c = _make_campaign(ctx, emails=[f"l{i}@x.com" for i in range(4)])
-    clock = Clock()
+    clock = Clock(NOW)
     sched = CampaignScheduler(ctx["store"], ctx["email_store"], ctx["leads"],
                               clock=clock, rng=lambda a, b: b)
     stats = sched.run_once()  # sends via one account (tie rotation)
     assert stats["sent"] == 1
+    clock.advance(21)
     stats = sched.run_once()  # picks the other (least-sent) -> 429, cools down
     assert stats["paused"] == 0  # campaign NOT paused — a healthy account remains
     stats = sched.run_once()  # next pass: the healthy account takes over
@@ -400,7 +420,7 @@ def test_scheduler_429_on_all_accounts_pauses_and_resumes(tmp_path, monkeypatch)
     ctx = _setup(tmp_path, monkeypatch, accounts=1)
     sent = _capture_send(monkeypatch, fail_for=("sender1@gmail.com",))
     c = _make_campaign(ctx, emails=["l0@x.com"])
-    clock = Clock()
+    clock = Clock(NOW)
     sched = CampaignScheduler(ctx["store"], ctx["email_store"], ctx["leads"],
                               clock=clock, rng=lambda a, b: b)
     sched.run_once()
@@ -422,6 +442,7 @@ def test_scheduler_daily_cap_per_account(tmp_path, monkeypatch):
     c = _make_campaign(ctx, emails=[f"l{i}@x.com" for i in range(3)],
                        daily_limit=1)
     ctx["sched"].run_once()
+    ctx["sched"]._clock.advance(21)
     ctx["sched"].run_once()
     assert len(sent) == 2  # one per account
     assert {s["from_email"] for s in sent} == \
@@ -515,7 +536,7 @@ def test_legacy_followup_is_ai_written_from_previous_email(tmp_path, monkeypatch
 
     ctx = _setup(tmp_path, monkeypatch, ai_ask=ask)
     sent = _capture_send(monkeypatch)
-    clock = Clock()
+    clock = Clock(NOW)
     sched = CampaignScheduler(ctx["store"], ctx["email_store"], ctx["leads"],
                               clock=clock, rng=lambda a, b: b, ai_ask=ask)
     c = ctx["store"].create(
@@ -524,7 +545,7 @@ def test_legacy_followup_is_ai_written_from_previous_email(tmp_path, monkeypatch
         body="Hi {{first_name}}, first.",
         emails=["jane@acme.com"],
         start_at=_iso(NOW - timedelta(minutes=1)),
-        delay_min_s=0, delay_max_s=0,
+        delay_min_s=20, delay_max_s=20,
         followups=[{"after_days": 3, "subject": "Re: hi",
                     "body": "Hi {{first_name}}, bumping this.\n\nBest regards,\nSender Name"}],
         ai_personalize=True,
@@ -537,11 +558,12 @@ def test_legacy_followup_is_ai_written_from_previous_email(tmp_path, monkeypatch
     assert sent[0]["body"].startswith("Hi Jane,\n\n"
                                "Saw Acme broke ground on the Riverside job."
                                "\n\nFirst.")
-    assert sent[1]["subject"] == "Estimating support"
-    assert "estimating sample" in sent[1]["body"]
+    assert sent[1]["subject"] == "hi"
+    assert "bumping this" in sent[1]["body"]
     assert "Best regards,\nSender Name" in sent[1]["body"]
     assert sent[1]["body"].endswith("reply Unsubscribe and we'll stop.")
-    assert any("First." in prompt and '"message_number": 2' in prompt for prompt in prompts)
+    assert len(prompts) == 1  # only the first-email hook uses AI
+    assert not any('"message_number": 2' in prompt for prompt in prompts)
 
 
 # ---------------------------------------------------------------------------

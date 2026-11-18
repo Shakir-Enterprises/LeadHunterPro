@@ -1,0 +1,10 @@
+{
+  "company_name": "",
+  "location": "",
+  "what_we_sell": "",
+  "ideal_client": "",
+  "target_trades": ["general contractor", "roofing"],
+  "excluded_vernaculars": ["telecom", "road construction"],
+  "non_client_terms": ["software", "staffing"],
+  "non_client_source_hosts": []
+}

@@ -7,6 +7,8 @@ from fastapi import Depends, HTTPException, Request
 from app.auth import settings as auth_settings
 from app.auth.jwt import decode_access_token
 from app.auth.models import User, UserStore
+from app.auth.browser_session import SESSION_COOKIE_NAME, require_browser_origin
+from app.auth.security import get_security_store
 
 
 def _user_store() -> UserStore:
@@ -26,14 +28,24 @@ def get_current_user(request: Request) -> User:
     the site is open.
     """
     auth_header = request.headers.get("Authorization", "")
-    if auth_header.startswith("Bearer "):
-        token = auth_header[7:]  # strip "Bearer "
+    cookie = request.cookies.get(SESSION_COOKIE_NAME, "")
+    if auth_header or cookie:
+        cookie_auth = not auth_header
+        token = cookie if cookie_auth else auth_header[7:] if auth_header.startswith("Bearer ") else ""
         payload = decode_access_token(token)
         if payload is not None:
             user_id = payload.get("sub", "")
-            user = _user_store().get_by_id(user_id)
-            if user is not None:
+            store = _user_store()
+            user = store.get_by_id(user_id)
+            security = get_security_store(store)
+            if user is not None and security.session_is_current(user_id, payload):
+                if cookie_auth and request.method not in {"GET", "HEAD", "OPTIONS"}:
+                    require_browser_origin(request)
+                request.state.auth_payload = payload
+                request.state.auth_cookie = cookie_auth
                 return user
+        # A supplied invalid credential must never downgrade to shared access.
+        raise HTTPException(401, "Session is invalid or expired. Sign in again.")
 
     # No valid token. Open site? → shared account. Otherwise → 401.
     if not auth_settings.get_settings().auth_enabled():

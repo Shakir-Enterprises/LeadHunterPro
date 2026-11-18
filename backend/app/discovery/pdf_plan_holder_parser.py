@@ -78,8 +78,10 @@ from __future__ import annotations
 import io
 import logging
 import re
+import threading
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import pdfplumber
 
@@ -262,6 +264,21 @@ STATUS_COVERAGE_LOW = "coverage_low"
 #: ``no_table_found`` — "we refused to read it" must stay distinguishable from
 #: "we read it and there was no table" (CLAUDE.md §6 honest reporting).
 STATUS_TOO_LARGE = "too_large"
+STATUS_CANCELLED = "cancelled"
+
+# Count/open/extract share one process budget, including standalone parsers.
+_PARSE_SLOTS = threading.BoundedSemaphore(1)
+_parse_cancel: ContextVar[Callable[[], bool] | None] = ContextVar("pdf_parse_cancel", default=None)
+
+
+class _ParseCancelled(Exception):
+    pass
+
+
+def _check_cancel() -> None:
+    cancel = _parse_cancel.get()
+    if cancel is not None and cancel():
+        raise _ParseCancelled("PDF parsing cancelled")
 
 
 @dataclass
@@ -415,6 +432,29 @@ class PdfPlanHolderParser:
     """Extract plan-holder rows from a plan-holder / bid-holder list PDF."""
 
     def parse(
+        self, pdf_bytes: bytes, *, source_url: str = "",
+        cancel: Callable[[], bool] | None = None,
+    ) -> PlanHolderParseResult:
+        """Admit one parser at a time; cancellation does not mean unreadable."""
+        acquired = False
+        token = _parse_cancel.set(cancel)
+        try:
+            while not acquired:
+                _check_cancel()
+                acquired = _PARSE_SLOTS.acquire(timeout=0.1)
+            _check_cancel()
+            return self._parse(pdf_bytes, source_url=source_url)
+        except _ParseCancelled:
+            report = PlanHolderParseReport(parse_status=STATUS_CANCELLED)
+            report.reasons.append("PDF parsing cancelled; no partial rows emitted")
+            self._log(report, source_url)
+            return PlanHolderParseResult(report=report)
+        finally:
+            if acquired:
+                _PARSE_SLOTS.release()
+            _parse_cancel.reset(token)
+
+    def _parse(
         self, pdf_bytes: bytes, *, source_url: str = ""
     ) -> PlanHolderParseResult:
         """Parse ``pdf_bytes`` into plan-holder rows plus a report.
@@ -440,7 +480,11 @@ class PdfPlanHolderParser:
             return PlanHolderParseResult(report=report)
 
         try:
+            _check_cancel()
             page_count = self._count_pages(pdf_bytes)
+            _check_cancel()
+        except _ParseCancelled:
+            raise
         except Exception as exc:  # noqa: BLE001 - a bad PDF reports, never crashes
             report.parse_status = STATUS_UNREADABLE
             report.reasons.append(f"pdfplumber could not read the document: {exc}")
@@ -461,7 +505,11 @@ class PdfPlanHolderParser:
             return PlanHolderParseResult(report=report)
 
         try:
+            _check_cancel()
             page_texts, tables_by_page = self._read_document(pdf_bytes)
+            _check_cancel()
+        except _ParseCancelled:
+            raise
         except Exception as exc:  # noqa: BLE001 - a bad PDF reports, never crashes
             report.parse_status = STATUS_UNREADABLE
             report.reasons.append(f"pdfplumber could not read the document: {exc}")
@@ -494,6 +542,7 @@ class PdfPlanHolderParser:
 
         rows: list[PlanHolderRow] = []
         for page_number, tables in tables_by_page:
+            _check_cancel()
             for table in tables:
                 report.tables_seen += 1
                 table_rows = self._rows_from_table(
@@ -531,7 +580,9 @@ class PdfPlanHolderParser:
         tables_by_page: list[tuple[int, list[list[list[str | None]]]]] = []
         with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
             for page_number, page in enumerate(pdf.pages, start=1):
+                _check_cancel()
                 page_texts.append(page.extract_text() or "")
+                _check_cancel()
                 tables_by_page.append((page_number, page.extract_tables() or []))
         return page_texts, tables_by_page
 

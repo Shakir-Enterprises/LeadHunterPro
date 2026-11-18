@@ -49,9 +49,11 @@ def test_trade_less_serve_mixed_trades(tmp_path):
     assert {l["trade"] for l in out["leads"]} == {"gc", "painting"}
 
 
-def test_trade_less_coverage_is_anything_stocking_the_state(tmp_path):
+def test_trade_less_coverage_is_anything_stocking_the_state(tmp_path, monkeypatch):
     """A trade-less search's coverage = every source covering the state —
     not the (empty) slug='' map."""
+    from app.source_scout import official_sync
+    monkeypatch.setattr(official_sync, "source_coverage", lambda *args, **kwargs: [])
     store = _store(tmp_path)
     out = phone_search(store, trade="", state="TX", city="",
                        target=5, user_id="alice")
@@ -67,7 +69,7 @@ def test_trade_less_coverage_is_anything_stocking_the_state(tmp_path):
                            target=5, user_id="alice")
     assert set(out_any["coverage"]) == {
         "wa_license", "tdlr_license", "cslb_portal",
-        "mn_dli_registration", "nyc_dcwp_hic", "ia_registration",
+        "mn_dli_registration", "nyc_dcwp_hic",
         "de_prequalified",
     }
 

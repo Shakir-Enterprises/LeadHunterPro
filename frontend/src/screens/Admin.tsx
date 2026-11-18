@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import "../styles/account.css";
 import {
   Activity as ActivityIcon,
   AlertTriangle,
@@ -21,7 +22,7 @@ import {
   UserPlus,
   Users as UsersIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
@@ -41,7 +42,7 @@ import type {
 } from "../types";
 
 const cardClass =
-  "ui-panel rounded-xl border border-white/5 bg-white/[0.02] p-5";
+  "admin-panel ui-panel rounded-xl border border-white/5 bg-white/[0.02] p-5";
 
 const inputClass =
   "w-full rounded-lg border border-white/10 bg-black/20 px-2.5 py-1.5 text-[13px] text-slate-200 placeholder:text-slate-600 focus:border-indigo-400/60 focus:outline-none";
@@ -72,9 +73,27 @@ export default function Admin({ initialTab = "overview" }: { initialTab?: Tab })
   const allowedTabs = TABS.filter(({ id }) => id === "access" || id === "campaigns"
     ? isPrimaryAdmin : isPrimaryAdmin || activeUser?.admin_permissions.includes(id));
   const [tab, setTab] = useState<Tab>(initialTab);
+  const sectionTabs = useRef<HTMLElement>(null);
+  const activeSection = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (allowedTabs.length && !allowedTabs.some(({ id }) => id === tab)) setTab(allowedTabs[0].id);
   }, [activeUser?.admin_permissions, isPrimaryAdmin, tab]);
+  useEffect(() => {
+    const tabs = sectionTabs.current;
+    if (!tabs) return;
+    const keepActiveVisible = () => {
+      const selected = activeSection.current;
+      if (!selected) return;
+      const viewport = tabs.getBoundingClientRect();
+      const item = selected.getBoundingClientRect();
+      if (item.left < viewport.left) tabs.scrollBy({ left: item.left - viewport.left, behavior: "auto" });
+      else if (item.right > viewport.right) tabs.scrollBy({ left: item.right - viewport.right, behavior: "auto" });
+    };
+    keepActiveVisible();
+    const resize = new ResizeObserver(keepActiveVisible);
+    resize.observe(tabs);
+    return () => resize.disconnect();
+  }, [tab]);
 
   const dashboard = useQuery({
     queryKey: ["admin-dashboard"],
@@ -134,11 +153,18 @@ export default function Admin({ initialTab = "overview" }: { initialTab?: Tab })
 
   const [otherScope, setOtherScope] = useState<AdminLeadScopeKind>("source");
   const [otherValue, setOtherValue] = useState("");
+  const [modelDraft, setModelDraft] = useState("");
+  const [baseUrlDraft, setBaseUrlDraft] = useState("");
 
   const updateKey = useMutation({
     mutationFn: ({ name, value }: { name: string; value: string }) =>
       api.updateAdminKey(name, value),
     onSuccess: (result) => qc.setQueryData(["admin-keys"], result),
+  });
+  const updateConfig = useMutation({
+    mutationFn: ({ field, value }: { field: string; value: string }) =>
+      api.updateAdminConfig(field, value),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin-keys"] }),
   });
   const purge = useMutation({
     mutationFn: () => api.purgeSearchCache(),
@@ -152,6 +178,13 @@ export default function Admin({ initialTab = "overview" }: { initialTab?: Tab })
   const keysData = keys.data;
   const allUsers = users.data?.users ?? [];
 
+  useEffect(() => {
+    if (keysData) {
+      setModelDraft(keysData.model || "");
+      setBaseUrlDraft(keysData.base_url || "");
+    }
+  }, [keysData?.model, keysData?.base_url]);
+
   const refreshAll = () => {
     if (allowedTabs.some(({ id }) => id === "overview")) dashboard.refetch();
     if (allowedTabs.some(({ id }) => id === "keys")) keys.refetch();
@@ -160,21 +193,16 @@ export default function Admin({ initialTab = "overview" }: { initialTab?: Tab })
     if (allowedTabs.some(({ id }) => id === "data")) visibility.refetch();
     if (allowedTabs.some(({ id }) => id === "users" || id === "data" || id === "access")) users.refetch();
     qc.invalidateQueries({ queryKey: ["admin-activity"] });
+    for (const key of ["admin-ai-research", "admin-campaign-sending", "admin-lane", "admin-user-summary", "admin-phone-claims", "admin-wrong-phones", "admin-tenants", "admin-tenant-members", "auth-mode", "gmail-mode"]) {
+      qc.invalidateQueries({ queryKey: [key] });
+    }
   };
 
   return (
-    <div className="workspace-page">
+    <div className="workspace-page admin-workspace">
       {/* Header */}
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-indigo-400" />
-            <h1 className="text-[26px] font-semibold text-white">Admin Operations</h1>
-          </div>
-          <p className="text-slate-500 text-[13.5px] mt-1">
-            Users, activity, data control, keys and caches — everything the admin role manages.
-          </p>
-        </div>
+      <div className="admin-heading">
+        <div className="admin-heading-title"><span className="admin-heading-icon"><ShieldCheck size={23} /></span><div className="admin-heading-copy"><h1>Workspace control</h1><p>Your team, access and operations. One place to keep the workspace running.</p></div></div>
         <button
           onClick={refreshAll}
           className="rounded-lg border border-white/5 px-3 py-2 text-[13px] text-slate-300 hover:bg-white/[0.04] inline-flex items-center gap-2"
@@ -184,22 +212,22 @@ export default function Admin({ initialTab = "overview" }: { initialTab?: Tab })
       </div>
 
       {/* Tab bar */}
-      <div className="mt-5 flex flex-wrap gap-1.5 border-b border-white/5 pb-0">
+      <div className="admin-workbench">
+      <nav ref={sectionTabs} className="admin-tabbar" aria-label="Administration sections">
         {allowedTabs.map(({ id, label, icon: Icon }) => (
           <button
             key={id}
+            ref={tab === id ? activeSection : undefined}
+            type="button"
+            aria-pressed={tab === id}
             onClick={() => setTab(id)}
-            className={`inline-flex items-center gap-2 rounded-t-lg border-b-2 px-3.5 py-2.5 text-[13px] transition-colors ${
-              tab === id
-                ? "border-indigo-500 bg-white/[0.03] font-medium text-white"
-                : "border-transparent text-slate-500 hover:text-slate-300"
-            }`}
           >
             <Icon className="h-3.5 w-3.5" /> {label}
           </button>
         ))}
-      </div>
-      {allowedTabs.length === 0 && <p className="mt-6 text-sm text-slate-400">Loading admin access…</p>}
+      </nav>
+      <div className="admin-workbench-content">
+      {allowedTabs.length === 0 && <p role="status" className="mt-6 text-sm text-slate-400">No administration sections are available for this account.</p>}
 
       {/* -------------------------------------------------------------- */}
       {/* OVERVIEW */}
@@ -218,11 +246,11 @@ export default function Admin({ initialTab = "overview" }: { initialTab?: Tab })
           )}
           {data && (
             <>
-              <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <Metric label="Dossiers" value={data.dossiers_total} icon={Database} />
+              <div className="admin-stat-strip mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <Metric label="Research dossiers" value={data.dossiers_total} icon={Database} />
                 <Metric label="Contact now" value={count(data.recommendations, "contact_now")} icon={Gauge} />
-                <Metric label="Pending active" value={count(data.pending, "active")} icon={RefreshCw} />
-                <Metric label="Failed jobs" value={count(data.jobs, "failed")} icon={AlertTriangle} danger />
+                <Metric label="Pending research" value={count(data.pending, "active")} icon={RefreshCw} />
+                <Metric label="Failed research runs" value={count(data.jobs, "failed")} icon={AlertTriangle} danger />
               </div>
 
               <div className="mt-6 grid grid-cols-1 gap-5 lg:grid-cols-2">
@@ -235,7 +263,7 @@ export default function Admin({ initialTab = "overview" }: { initialTab?: Tab })
                   </div>
                 </section>
                 <section className={cardClass}>
-                  <h2 className="text-[16px] font-semibold text-white">Risks</h2>
+                  <h2 className="text-[16px] font-semibold text-white">Needs attention</h2>
                   <div className="mt-4 grid grid-cols-2 gap-3">
                     <Value label="Source errors" value={count(data.risks, "source_errors")} danger />
                     <Value label="Missing evidence" value={count(data.risks, "missing_evidence")} danger />
@@ -520,6 +548,20 @@ export default function Admin({ initialTab = "overview" }: { initialTab?: Tab })
                         onSave={(value) => updateKey.mutateAsync({ name: k.name, value })}
                       />
                     ))}
+                    <ConfigRow
+                      field="AI_MODEL"
+                      label="AI_MODEL"
+                      currentValue={keysData.model}
+                      busy={updateConfig.isPending}
+                      onSave={(value) => updateConfig.mutateAsync({ field: "AI_MODEL", value })}
+                    />
+                    <ConfigRow
+                      field="AI_BASE_URL"
+                      label="AI_BASE_URL"
+                      currentValue={keysData.base_url}
+                      busy={updateConfig.isPending}
+                      onSave={(value) => updateConfig.mutateAsync({ field: "AI_BASE_URL", value })}
+                    />
                   </tbody>
                 </table>
               </div>
@@ -535,6 +577,53 @@ export default function Admin({ initialTab = "overview" }: { initialTab?: Tab })
                   ⚠ Changes persist to {keysData.overlay_path} and apply after a backend restart.
                 </p>
               )}
+
+              <div className="mt-6 border-t border-white/5 pt-4">
+                <h3 className="text-[13px] font-medium text-slate-300">AI Model & Base URL configuration</h3>
+                <p className="mt-1 text-[11.5px] text-slate-500">
+                  Update active AI model (e.g. laguna-s-2.1 or agnes-2.5-flash) or API Base URL. Applies immediately in live settings.
+                </p>
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-400 mb-1">AI_MODEL</label>
+                    <div className="flex gap-2">
+                      <input
+                        value={modelDraft}
+                        onChange={(e) => setModelDraft(e.target.value)}
+                        placeholder="e.g. laguna-s-2.1"
+                        className={inputClass}
+                      />
+                      <button
+                        type="button"
+                        disabled={updateConfig.isPending || modelDraft === (keysData.model || "")}
+                        onClick={() => updateConfig.mutate({ field: "AI_MODEL", value: modelDraft.trim() })}
+                        className="rounded-lg bg-indigo-600 px-3 py-1.5 text-[12.5px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-40 shrink-0"
+                      >
+                        {updateConfig.isPending ? "Saving..." : "Save Model"}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11.5px] font-medium text-slate-400 mb-1">AI_BASE_URL</label>
+                    <div className="flex gap-2">
+                      <input
+                        value={baseUrlDraft}
+                        onChange={(e) => setBaseUrlDraft(e.target.value)}
+                        placeholder="https://api.example.com/v1"
+                        className={inputClass}
+                      />
+                      <button
+                        type="button"
+                        disabled={updateConfig.isPending || baseUrlDraft === (keysData.base_url || "")}
+                        onClick={() => updateConfig.mutate({ field: "AI_BASE_URL", value: baseUrlDraft.trim() })}
+                        className="rounded-lg bg-indigo-600 px-3 py-1.5 text-[12.5px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-40 shrink-0"
+                      >
+                        {updateConfig.isPending ? "Saving..." : "Save URL"}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </>
           )}
         </section>
@@ -660,6 +749,8 @@ export default function Admin({ initialTab = "overview" }: { initialTab?: Tab })
           loading={deleted.isLoading}
         />
       )}
+      </div>
+      </div>
     </div>
   );
 }
@@ -940,12 +1031,13 @@ function AdminAccessPanel({ users, loading, error }: {
       <h2 className="text-lg font-semibold text-white">Admin permissions</h2>
     </div>
     <p className="mt-1 text-[13px] text-slate-400">
-      Choose an account, then grant only the admin sections it should manage. Clearing every control removes admin access.
+      Inspect an account's admin sections. Changes need permission management on the server.
     </p>
+    <p id="admin-permissions-unavailable" role="status" className="mt-4 rounded-lg border border-amber-400/25 bg-amber-500/10 px-4 py-3 text-[13px] text-amber-300">This server supports primary-admin access. Per-section permission grants are currently unavailable.</p>
     {loading && <p className="mt-4 text-sm text-slate-400"><Spinner /> Loading accounts…</p>}
     {error && <p role="alert" className="mt-4 text-sm text-rose-300">Accounts unavailable: {error.message}</p>}
     {!loading && !error && manageable.length === 0 &&
-      <p className="mt-4 text-sm text-slate-400">Create a user account first, then grant admin access here.</p>}
+      <p className="mt-4 text-sm text-slate-400">No user accounts are available to inspect.</p>}
     {selected && <>
       <label className="mt-5 block max-w-lg text-[12px] font-medium text-slate-300" htmlFor="admin-access-user">
         Account
@@ -956,7 +1048,8 @@ function AdminAccessPanel({ users, loading, error }: {
           </option>)}
         </select>
       </label>
-      <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <fieldset disabled aria-describedby="admin-permissions-unavailable" className="m-0 mt-4 min-w-0 border-0 p-0">
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {controls.map(({ id, label, icon: Icon }) => <label key={id}
           className={`flex min-h-12 cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-[13px] ${draft.includes(id)
             ? "border-teal-500/40 bg-teal-500/10 text-white" : "border-white/10 bg-white/[0.02] text-slate-300"}`}>
@@ -977,6 +1070,7 @@ function AdminAccessPanel({ users, loading, error }: {
           {save.isPending ? "Saving…" : "Save permissions"}
         </button>
       </div>
+      </fieldset>
       {savedName && <p role="status" className="mt-3 text-[12px] text-teal-300">Permissions saved for {savedName}.</p>}
       {save.isError && <p role="alert" className="mt-3 text-[12px] text-rose-300">{(save.error as Error).message}</p>}
     </>}
@@ -1003,6 +1097,7 @@ function UsersTab({
   const [selectedPhoneUserId, setSelectedPhoneUserId] = useState("");
   const [phoneLimitDraft, setPhoneLimitDraft] = useState("");
   const [phoneLimitSaved, setPhoneLimitSaved] = useState("");
+  const [importLimitSaved, setImportLimitSaved] = useState("");
   const selectedPhoneUser = users.find((u) => u.id === selectedPhoneUserId && u.username !== "admin4269" && u.username !== "shared")
     ?? users.find((u) => u.username !== "admin4269" && u.username !== "shared");
   const validPhoneLimit = /^\d+$/.test(phoneLimitDraft) && Number(phoneLimitDraft) <= 5000;
@@ -1057,7 +1152,8 @@ function UsersTab({
   const setImportLimit = useMutation({
     mutationFn: ({ userId, limit }: { userId: string; limit: number }) =>
       api.adminSetImportLimit(userId, limit),
-    onSuccess: invalidateUsers,
+    onMutate: () => setImportLimitSaved(""),
+    onSuccess: () => { invalidateUsers(); setImportLimitSaved("Manual research limit saved."); },
   });
 
   // Login-auth ON/OFF — the open-site switch. OFF means: no login page,
@@ -1524,6 +1620,9 @@ function UsersTab({
                   onToggle={() => setExpanded(expanded === u.id ? null : u.id)}
                   summary={summary.data}
                   summaryLoading={summary.isLoading && expanded === u.id}
+                  summaryError={summary.error as Error | null}
+                  summaryFetching={summary.isFetching}
+                  onRetrySummary={() => void summary.refetch()}
                   onResetPassword={() => {
                     const password = window.prompt(`New password for "${u.username}":`);
                     if (password && password.trim()) {
@@ -1542,6 +1641,9 @@ function UsersTab({
                   isPrimaryAdmin={Boolean(isPrimaryAdmin)}
                   onSetImportLimit={(limit) => setImportLimit.mutate({ userId: u.id, limit })}
                   importLimitPending={setImportLimit.isPending}
+                  importLimitUnavailableReason={authMode.isError ? "Workspace mode could not be checked. Refresh before changing research limits."
+                    : authMode.isPending ? "Checking workspace mode…"
+                    : tenantMode ? "Manual research quotas are unavailable in tenant mode." : ""}
                 />
               ))}
               {users.length === 0 && !usersLoading && (
@@ -1555,6 +1657,7 @@ function UsersTab({
             Password reset for “{resetPassword.data.username}”.
           </p>
         )}
+        {importLimitSaved && <p role="status" className="mt-3 text-[12px] text-emerald-300">{importLimitSaved}</p>}
         {setImportLimit.isError && <p role="alert" className="mt-3 text-[12px] text-rose-300">{(setImportLimit.error as Error).message}</p>}
       </section>
 
@@ -1643,6 +1746,7 @@ function CreateUserForm({
             value={tenantId}
             onChange={setTenantId}
             placeholder="Choose tenant for this account"
+            ariaLabel="Tenant for new account"
             options={tenants.map((tenant) => ({ value: tenant.id, label: tenant.name }))}
           />
         </div>
@@ -1655,18 +1759,21 @@ function CreateUserForm({
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           placeholder="username"
+          aria-label="New account username"
           className={inputClass}
         />
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="full name (shown in their topbar)"
+          aria-label="New account full name"
           className={inputClass}
         />
         <input
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           placeholder="email"
+          aria-label="New account email address"
           className={inputClass}
         />
         <input
@@ -1674,6 +1781,7 @@ function CreateUserForm({
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           placeholder="password"
+          aria-label="New account password"
           className={inputClass}
           autoComplete="new-password"
         />
@@ -1712,6 +1820,9 @@ function UserRow({
   onToggle,
   summary,
   summaryLoading,
+  summaryError,
+  summaryFetching,
+  onRetrySummary,
   onResetPassword,
   resetPending,
   onDelete,
@@ -1721,12 +1832,16 @@ function UserRow({
   isPrimaryAdmin,
   onSetImportLimit,
   importLimitPending,
+  importLimitUnavailableReason,
 }: {
   user: AdminUser;
   expanded: boolean;
   onToggle: () => void;
   summary: import("../types").AdminUserLeadSummary | undefined;
   summaryLoading: boolean;
+  summaryError: Error | null;
+  summaryFetching: boolean;
+  onRetrySummary: () => void;
   onResetPassword: () => void;
   resetPending: boolean;
   onDelete: () => void;
@@ -1736,9 +1851,14 @@ function UserRow({
   isPrimaryAdmin: boolean;
   onSetImportLimit: (limit: number) => void;
   importLimitPending: boolean;
+  importLimitUnavailableReason: string;
 }) {
   const [phoneLimit, setPhoneLimit] = useState(user.phone_daily_limit);
   const [importLimit, setImportLimit] = useState(user.import_daily_limit ?? 100);
+  const importQuotaUnavailable = importLimitUnavailableReason
+    || (!Object.prototype.hasOwnProperty.call(user, "import_daily_limit")
+      || !Object.prototype.hasOwnProperty.call(user, "import_daily_used")
+      ? "Manual research quota controls are unavailable on this server." : "");
   useEffect(() => { setPhoneLimit(user.phone_daily_limit); }, [user.phone_daily_limit]);
   useEffect(() => { setImportLimit(user.import_daily_limit ?? 100); }, [user.import_daily_limit]);
   return (
@@ -1798,19 +1918,24 @@ function UserRow({
             </div>}
             {isPrimaryAdmin && user.username !== "admin4269" && user.username !== "shared" && <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-slate-300">
               <label htmlFor={`import-limit-${user.id}`}>Manual research per day</label>
-              <input id={`import-limit-${user.id}`} type="number" min={0} max={1000000} value={importLimit}
+              <input id={`import-limit-${user.id}`} type="number" min={0} max={1000000} value={importQuotaUnavailable ? "" : importLimit}
+                disabled={Boolean(importQuotaUnavailable)} aria-describedby={`import-limit-status-${user.id}`}
                 onChange={(event) => setImportLimit(Number(event.target.value))}
                 className="w-28 rounded-md border border-white/10 bg-white/[0.04] px-2 py-1 text-white" />
-              <button type="button" disabled={importLimitPending || !Number.isInteger(importLimit) || importLimit < 0 || importLimit > 1000000 || importLimit === user.import_daily_limit}
+              <button type="button" disabled={Boolean(importQuotaUnavailable) || importLimitPending || !Number.isInteger(importLimit) || importLimit < 0 || importLimit > 1000000 || importLimit === user.import_daily_limit}
                 onClick={() => onSetImportLimit(importLimit)}
                 className="rounded-md bg-indigo-500/20 px-2.5 py-1 text-indigo-200 disabled:opacity-50">Save research limit</button>
-              <span className="text-slate-400">{user.import_daily_used ?? 0} used today</span>
+              <span id={`import-limit-status-${user.id}`} className="text-slate-400">{importQuotaUnavailable || `${user.import_daily_used ?? 0} used today`}</span>
             </div>}
             {summaryLoading && (
               <div className="flex items-center gap-2 text-[13px] text-slate-500">
                 <Spinner /> Loading {user.username}'s data…
               </div>
             )}
+            {summaryError && <p role="alert" className="mb-3 text-[13px] text-rose-300">
+              Could not load this user's data: {summaryError.message}{" "}
+              <button type="button" disabled={summaryFetching} onClick={onRetrySummary} className="underline disabled:opacity-50">Retry user data</button>
+            </p>}
             {summary && (
               <div>
                 <p className="text-[12px] text-slate-500 mb-2">
@@ -1880,6 +2005,7 @@ function AssignCard({ users }: { users: AdminUser[] }) {
           className="w-52"
           value={scope}
           onChange={(v) => setScope(v as AdminLeadScopeKind)}
+          ariaLabel="Data assignment scope"
           options={[
             { value: "folder", label: "By folder" },
             { value: "date", label: "By date" },
@@ -1891,6 +2017,7 @@ function AssignCard({ users }: { users: AdminUser[] }) {
           value={value}
           onChange={(e) => setValue(e.target.value)}
           placeholder={scope === "email" ? "owner@company.com" : scope === "folder" ? 'e.g. Q3 Outreach' : scope === "date" ? "YYYY-MM-DD" : 'e.g. GC · Houston, TX'}
+          aria-label="Data assignment value"
           className={inputClass + " w-64"}
         />
         <Select
@@ -1898,6 +2025,7 @@ function AssignCard({ users }: { users: AdminUser[] }) {
           value={userId}
           onChange={setUserId}
           placeholder="Select user…"
+          ariaLabel="Data assignment recipient"
           options={nonAdminUsers.map((u) => ({ value: u.id, label: u.username }))}
         />
         <button
@@ -1990,6 +2118,73 @@ function KeyRow({
             className="min-h-11 rounded-lg border border-white/10 px-3 py-1.5 text-[12.5px] text-slate-200 hover:bg-white/[0.04] disabled:opacity-50 whitespace-nowrap"
           >
             {value.trim() ? "Save" : "Clear"}
+          </button>
+        </div>
+        {feedback && (
+          <p role={feedback.ok ? "status" : "alert"} className={`mt-1 text-[12px] ${feedback.ok ? "text-emerald-300" : "text-rose-300"}`}>
+            {feedback.text}
+          </p>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+/** One config row with an inline update control for AI_MODEL or AI_BASE_URL. */
+function ConfigRow({
+  field: _field,
+  label,
+  currentValue,
+  busy,
+  onSave,
+}: {
+  field: string;
+  label: string;
+  currentValue: string;
+  busy: boolean;
+  onSave: (value: string) => Promise<unknown>;
+}) {
+  const [value, setValue] = useState(currentValue);
+  useEffect(() => {
+    setValue(currentValue);
+  }, [currentValue]);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const submit = async () => {
+    setFeedback(null);
+    try {
+      await onSave(value.trim());
+      setFeedback({ ok: true, text: "Updated successfully" });
+    } catch (error) {
+      setFeedback({ ok: false, text: (error as Error).message });
+    }
+  };
+
+  return (
+    <tr className="border-t border-white/5">
+      <td className="py-2.5 pr-4 text-slate-200">{label}</td>
+      <td className="py-2.5 pr-4">
+        <span className="rounded-full bg-indigo-500/10 px-2 py-0.5 text-[11.5px] text-indigo-300">
+          Config
+        </span>
+      </td>
+      <td className="py-2.5 pr-4 font-mono text-slate-400">{currentValue || "—"}</td>
+      <td className="py-2.5">
+        <div className="flex items-center gap-1.5">
+          <input
+            type="text"
+            value={value}
+            onChange={(e) => { setValue(e.target.value); setFeedback(null); }}
+            placeholder={`Enter new ${label}`}
+            className={inputClass}
+            aria-label={`New value for ${label}`}
+          />
+          <button
+            onClick={() => void submit()}
+            disabled={busy || value.trim() === currentValue}
+            className="min-h-11 rounded-lg border border-white/10 px-3 py-1.5 text-[12.5px] text-slate-200 hover:bg-white/[0.04] disabled:opacity-50 whitespace-nowrap"
+          >
+            Update
           </button>
         </div>
         {feedback && (
@@ -2403,7 +2598,7 @@ function Metric({
   danger?: boolean;
 }) {
   return (
-    <div className={cardClass}>
+    <div className={`admin-metric ${cardClass}`}>
       <div className="flex items-start justify-between">
         <span className="text-[13px] text-slate-400">{label}</span>
         <Icon className={`h-4 w-4 ${danger ? "text-rose-400" : "text-indigo-400"}`} />

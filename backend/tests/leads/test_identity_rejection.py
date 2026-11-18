@@ -159,7 +159,7 @@ def test_serial_intake_drops_user_rejected_company(monkeypatch, tmp_path):
     # — the research agreed).
     FitLearningStore(db).reject_company("Rejected Co", corroborated=True)
 
-    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         records = [
             {"company_name": "Rejected Co", "source_url": "https://x.example",
              "trade_category": "general_contractor",  # P2: gc-query needs gc evidence
@@ -195,7 +195,7 @@ def test_serial_intake_drops_user_rejected_domain(monkeypatch, tmp_path):
     # The user deleted an email on this domain as not-a-client (corroborated).
     FitLearningStore(db).reject_domain("rejected.com", corroborated=True)
 
-    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         records = [
             {"company_name": "X Co", "source_url": "https://x.example",
              "trade_category": "general_contractor",  # P2: gc-query needs gc evidence
@@ -249,7 +249,7 @@ def test_streaming_intake_never_researches_rejected_lead(monkeypatch, tmp_path):
 
     monkeypatch.setattr("app.lead_research.agent.AILeadResearchAgent", _Agent)
 
-    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         records = [
             {"company_name": "Rejected Co", "source_url": "https://x.example",
              "trade_category": "general_contractor",  # P2: gc-query needs gc evidence

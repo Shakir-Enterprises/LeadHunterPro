@@ -1,0 +1,54 @@
+.history-workspace .research-history-summary {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.history-workspace .research-history-summary > .history-stat {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.history-stat-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+}
+
+.history-stat-copy {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.history-stat-label {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.history-stat-value {
+  color: var(--ink);
+  font-size: 23px;
+  font-weight: 650;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .history-workspace .research-history-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .history-workspace .research-history-summary > .history-stat {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+  }
+
+  .history-stat-icon {
+    display: none;
+  }
+}

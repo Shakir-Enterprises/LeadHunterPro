@@ -6,6 +6,7 @@ at startup.
 """
 
 from pathlib import Path
+import hashlib
 from typing import Literal
 
 from pydantic import Field
@@ -47,6 +48,11 @@ class Settings(BaseSettings):
     LEADHUNTER_ENV: Literal["live", "demo", "test"] = "live"
 
     DATABASE_URL: str
+
+    # This released application uses SQLite stores. Tenant/PostgreSQL ports
+    # remain experimental and must not silently fall back to shared storage.
+    LEADHUNTER_STORE_BACKEND: str = "sqlite"
+    LEADHUNTER_MULTI_TENANT_ENABLED: bool = False
 
     API_PREFIX: str = "/api"
 
@@ -133,7 +139,28 @@ class Settings(BaseSettings):
     # person, intent) — the measured cause of 7-19 min per lead. A bounded
     # timeout turns that into a fast per-stage failure (stage try/except
     # already records it and continues) so a 100-lead run can never crawl.
-    AI_TIMEOUT_S: float = 60
+    AI_TIMEOUT_S: float = 180
+    AI_MODEL_EMAIL: str = ""  # Empty follows AI_MODEL; no model is hardcoded in the composer.
+    EMAIL_AI_BUDGET_S: float = Field(default=360, gt=0)
+    EMAIL_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=5)
+    EMAIL_SAFE_TEMPLATE_FALLBACK: bool = False
+    EMAIL_TEMPLATE_ONLY: bool = True
+    EMAIL_GENERAL_TEMPLATE_ENABLED: bool = True
+    EMAIL_EXTRA_RECIPIENTS_ENABLED: bool = False
+    EMAIL_SAMPLE_TAKEOFF_ENABLED: bool = False
+    EMAIL_CHECKLIST_OFFER_ENABLED: bool = False
+    EMAIL_SUBJECT_PATTERN_CAP: int = Field(default=1, ge=1, le=40)  # Per campaign, per company.
+    EMAIL_SENDER_NAME: str = ""
+    EMAIL_SENDER_COMPANY: str = ""
+    EMAIL_SENDER_POSTAL_ADDRESS: str = ""  # Optional, per the user's latest instruction.
+    EMAIL_DRAFT_CACHE_MAX_AGE_S: float = Field(default=86400, gt=0)
+    AI_JSON_SCHEMA_ENABLED: bool = False  # Enable only for a provider that supports this envelope.
+    AI_TRANSPORT: Literal["openai", "ollama"] = "openai"
+    AI_OLLAMA_CONTEXT: int = Field(default=8192, ge=256, le=32768)
+    AI_OLLAMA_THREADS: int = Field(default=4, ge=1, le=64)
+    AI_OLLAMA_SEED: int = 42
+    AI_OLLAMA_KEEP_ALIVE_S: int = Field(default=300, ge=-1)
+
 
     # Per-run lead research concurrency. Each lead makes 3+ LLM calls plus
     # searches and website crawls; processing leads serially means a 100-lead
@@ -272,6 +299,9 @@ class Settings(BaseSettings):
     # Defaults to the harvester's deployment switch: local development
     # installs that disable harvesting must not start a paid AI scout.
     SOURCE_SCOUT_ENABLED: bool | None = None
+    # Public phone collection has its own switch; enabling it never enables
+    # the paid AI scout or demand-driven email harvester.
+    OFFICIAL_PHONE_SYNC_ENABLED: bool = False
 
     # Optional lightweight auth for the Leads API (M12 baseline). When set,
     # requests must carry `X-API-Key: <key>`. When empty, the Leads API is
@@ -285,6 +315,7 @@ class Settings(BaseSettings):
         default="leadhunter-dev-secret-change-in-production",
         repr=False,  # secret — production must override via .env
     )
+    LEADHUNTER_ADMIN_BOOTSTRAP_PASSWORD: str = Field(default="", repr=False)
     AUTH_TOKEN_EXPIRE_HOURS: int = 24
 
     # ------------------------------------------------------------------
@@ -323,9 +354,20 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     LEAD_REENRICHMENT_COOLDOWN_SECONDS: int = 86400  # 24h
 
+    # Email campaign dry-run mode. When true, emails are written to DB with
+    # status="dry_run" but NOT actually sent. Full pipeline runs.
+    # ------------------------------------------------------------------
+    DRY_RUN: bool = False
+    AI_COORDINATION_ENABLED: bool = True
+    AI_MAX_CONCURRENT_REQUESTS: int = 1
+    AI_QUEUE_WAIT_S: float = 900
+    AI_QUEUE_DB: str = ""
+    EMAIL_PREPARE_AHEAD_ENABLED: bool = True
+
     model_config = SettingsConfigDict(
         env_file=_ENV_PATH,
         env_file_encoding="utf-8",
+        hide_input_in_errors=True,
         extra="ignore",
     )
 
@@ -337,6 +379,19 @@ class Settings(BaseSettings):
         a mode the worker would refuse to run.
         """
         from app.harvester.lane_schedule import MODES
+
+        secret = self.AUTH_SECRET_KEY.strip()
+        placeholders = ("change-me", "changeme", "replace-with", "replace_with", "your-secret", "your_secret")
+        if self.LEADHUNTER_ENV == "live" and (
+            len(secret) < 32
+            or secret == "leadhunter-dev-secret-change-in-production"
+            or secret.casefold().startswith(placeholders)
+        ):
+            raise ValueError("Live mode requires a configured AUTH_SECRET_KEY of at least 32 characters.")
+        if self.LEADHUNTER_STORE_BACKEND.strip().lower() not in {"", "sqlite"}:
+            raise ValueError("This release supports SQLite stores only; PostgreSQL requires a verified tenant release.")
+        if self.LEADHUNTER_MULTI_TENANT_ENABLED:
+            raise ValueError("Multi-tenant mode is unavailable in this SQLite release.")
 
         if self.SOURCE_SCOUT_ENABLED is None:
             self.SOURCE_SCOUT_ENABLED = self.HARVESTER_ENABLED
@@ -379,9 +434,11 @@ except Exception:  # noqa: BLE001 — a broken overlay must never block startup
     pass
 
 
-def _runtime_key_stamp(path: str) -> int | None:
+def _runtime_key_stamp(path: str) -> bytes | None:
     try:
-        return Path(path).stat().st_mtime_ns
+        # Atomic replacements can share a filesystem timestamp. These small
+        # credential files need a content stamp so a rapid clear is observed.
+        return hashlib.sha256(Path(path).read_bytes()).digest()
     except OSError:
         return None
 

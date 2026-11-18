@@ -90,6 +90,23 @@ def _view_scope(user: User) -> dict[str, Any]:
     """
     return {"user_id": user.id, "is_admin": False, "include_legacy": _can_admin_data(user)}
 
+def _import_collection_emails(import_id: str | None, user: User) -> set[str] | None:
+    """Restrict an uploaded collection to its owner's finished addresses."""
+    if import_id is None:
+        return None
+    # File research jobs still use the per-user legacy store. Never join this
+    # unported surface into a tenant lead view.
+    import os
+    if os.environ.get("LEADHUNTER_MULTI_TENANT_ENABLED", "").strip().lower() in {
+            "1", "true", "yes", "on"}:
+        raise HTTPException(503, "File research collections are not tenant-isolated yet")
+    from app.api.v1.lead_imports import _store as import_store
+    emails = import_store().collection_emails(import_id, user.id)
+    if emails is None:
+        raise HTTPException(404, "Upload not found")
+    return emails
+
+
 
 # ---------------------------------------------------------------------------
 # Auth (M12 baseline) — optional API key.
@@ -212,24 +229,10 @@ def _lead_summary(
 
 
 def _user_owns_dossier(email: str, user: User) -> bool:
-    """True when the user may access this dossier.
-
-    Admin may touch any dossier. A non-admin may only touch a dossier whose
-    ``user_id`` matches their own — never another user's, and never a legacy
-    pre-auth row (those belong to the admin alone).
-    """
+    """Allow admins or an existing owner, including imported shared dossiers."""
     if _can_admin_data(user):
         return True
-    if not user.id:
-        return False
-    from app.lead_research.service import _email_hash
-
-    conn = _store._conn()
-    row = conn.execute(
-        "SELECT user_id FROM dossiers WHERE email_hash = ?", (_email_hash(email),)
-    ).fetchone()
-    conn.close()
-    return row is not None and row[0] == user.id
+    return bool(user.id) and _store.owned_by(email, user.id)
 
 
 def _job_source_by_email(user_id: str = "", is_admin: bool = False,
@@ -319,7 +322,7 @@ def list_jobs(user: User = Depends(get_current_user)) -> list[JobSummary]:
     scope = _view_scope(user)
     return [
         _job_summary(j)
-        for j in _manager.list_jobs(
+        for j in _manager.list_job_summaries(
             user_id=scope["user_id"], include_legacy=scope["include_legacy"]
         )
     ]
@@ -378,6 +381,7 @@ def list_leads(
     bound: bool | None = Query(default=None, description="only leads with a bound decision-maker"),
     min_score: float | None = Query(default=None, ge=0, le=10, description="minimum potential score"),
     source: str | None = Query(default=None, description="only leads from this query run (e.g. 'General Contractors · Dallas TX')"),
+    import_id: str | None = Query(default=None, min_length=1, description="only finished relevant leads from your file research collection"),
     folder: str | None = Query(default=None, description="only leads in this folder"),
     tag: str | None = Query(default=None, description="only leads carrying this tag"),
     date: str | None = Query(default=None, description="only leads extracted on this date (YYYY-MM-DD)"),
@@ -427,6 +431,7 @@ def list_leads(
     is RE-GATED as a freshness backstop (a verdict that drifted since the row was
     written heals its column so the NEXT request filters it correctly).
     """
+    import_emails = _import_collection_emails(import_id, user)
     from app.lead_research.scoring import regate_verdict
 
     scope = _view_scope(user)
@@ -438,6 +443,8 @@ def list_leads(
     source_emails = (
         {e for e, s in source_by_email.items() if s == source} if source else None
     )
+    if import_emails is not None:
+        source_emails = import_emails if source_emails is None else import_emails & source_emails
     include_emails = exclude_emails = None
     if campaign_status or campaign_id:
         usage = get_campaign_store().recipient_usage(user.id)
@@ -462,7 +469,7 @@ def list_leads(
         crm_status=crm_status,
         include_emails=include_emails,
         exclude_emails=exclude_emails,
-        global_scope=(date is not None or tag is not None),
+        global_scope=(date is not None or tag is not None or import_id is not None),
         limit=limit,
         offset=offset,
     )
@@ -504,6 +511,7 @@ def campaign_usage_for_leads(
     bound: bool | None = None,
     min_score: float | None = Query(default=None, ge=0, le=10),
     source: str | None = None,
+    import_id: str | None = Query(default=None, min_length=1, description="only finished relevant leads from your file research collection"),
     folder: str | None = None,
     tag: str | None = None,
     date: str | None = None,
@@ -512,6 +520,7 @@ def campaign_usage_for_leads(
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Full-view campaign counts and each lead's first-email assignment."""
+    import_emails = _import_collection_emails(import_id, user)
     source_emails = None
     if source:
         source_by_email = _job_source_by_email(
@@ -519,11 +528,13 @@ def campaign_usage_for_leads(
             include_legacy=_can_admin_data(user),
         )
         source_emails = {e for e, label in source_by_email.items() if label == source}
+    if import_emails is not None:
+        source_emails = import_emails if source_emails is None else import_emails & source_emails
     emails = _store.matching_emails(
         **_view_scope(user), recommendation=recommendation, bound=bound,
         min_score=min_score, source_emails=source_emails,
         folder=folder, tag=tag, date=date, q=q, crm_status=crm_status,
-        global_scope=(date is not None or tag is not None),
+        global_scope=(date is not None or tag is not None or import_id is not None),
     )
     usage = get_campaign_store().recipient_usage(user.id)
     counts = {"sent": 0, "unsent": 0, "available": 0}
@@ -558,6 +569,7 @@ def export_leads(
     tag: str | None = Query(default=None, description="only leads carrying this tag"),
     date: str | None = Query(default=None, description="only leads extracted on this date (YYYY-MM-DD)"),
     source: str | None = Query(default=None, description="only leads from this query run"),
+    import_id: str | None = Query(default=None, min_length=1, description="only finished relevant leads from your file research collection"),
     bound: bool | None = Query(default=None, description="only bound/unbound leads"),
     min_score: float | None = Query(default=None, ge=0, le=10, description="minimum potential score"),
     q: str | None = Query(default=None, description="identity text search (company/email/person/role)"),
@@ -573,6 +585,7 @@ def export_leads(
     shows. Default selects what the DEFAULT Companies list shows (unfiled inbox
     + actionable only); pass ``folder=*`` for every place.
     """
+    import_emails = _import_collection_emails(import_id, user)
     email_list = [e.strip() for e in emails.split(",") if e.strip()] if emails else None
     scope = _view_scope(user)
     source_emails = (
@@ -581,12 +594,14 @@ def export_leads(
             include_legacy=scope["include_legacy"],
         ).items() if s == source} if source else None
     )
+    if import_emails is not None:
+        source_emails = import_emails if source_emails is None else import_emails & source_emails
     csv_data = export_csv(
         _store,
         recommendation=recommendation,
         emails=email_list,
         full=full,
-        folder=folder,
+        folder="*" if import_id is not None and folder is None else folder,
         tag=tag,
         date=date,
         source_emails=source_emails,
@@ -911,6 +926,19 @@ def get_crm(email: str, user: User = Depends(get_current_user)) -> dict[str, Any
     return crm
 
 
+@router.post('/{email}/refresh', status_code=202, dependencies=[Depends(require_api_key)])
+def refresh_lead(email: str, user: User = Depends(get_current_user)) -> dict[str, Any]:
+    """Queue fresh research for an accessible dossier, preserving user metadata."""
+    if not _user_owns_dossier(email, user) or _store.get(email) is None:
+        raise HTTPException(404, f"no dossier for {email}")
+    if is_research_disabled(_store._db_path):
+        raise HTTPException(503, UNAVAILABLE_MESSAGE)
+    from app.leads.import_research_store import ImportResearchStore
+    return ImportResearchStore().create_job(
+        user.id, "research-refresh", [email], name=f"Refresh {email}", force_refresh=True,
+    )
+
+
 @router.get("/{email}", response_model=LeadDetail, dependencies=[Depends(require_api_key)])
 def get_lead(email: str, user: User = Depends(get_current_user)) -> dict[str, Any]:
     """Full researched dossier for one lead (evidence + user metadata).
@@ -923,6 +951,10 @@ def get_lead(email: str, user: User = Depends(get_current_user)) -> dict[str, An
     if dossier is None:
         raise HTTPException(status_code=404, detail=f"no dossier for {email}")
     out = dossier.to_dict()
+    blocked = {str(value).strip().lower() for value in
+               _store.deleted_emails() | _store.taken_by_others(user.id)}
+    out["company"]["other_emails"] = [row for row in out["company"].get("other_emails", [])
+        if str(row.get("email", "")).strip().lower() not in blocked]
     out["created_at"] = _store.research_dates().get(_email_hash(email), "")
     meta = _store.get_meta(email)
     if meta:

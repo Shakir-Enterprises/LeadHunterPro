@@ -1,10 +1,10 @@
-"""AI Lead Research — data models (V1, additive).
+"""AI Lead Research â€” data models (V1, additive).
 
 The full output of researching ONE email+domain is a :class:`LeadDossier`:
 refined company, attributed person, buying-intent, timing, fit for The Best
 Estimator LLC, and a potential-lead score.
 
-Safety split (spec §5/§6): *facts* carry a ``source_url`` or are marked
+Safety split (spec Â§5/Â§6): *facts* carry a ``source_url`` or are marked
 ``unverified``; *analysis* (intent/timing/fit/score) is reasoned judgment over
 the gathered evidence.
 """
@@ -21,7 +21,7 @@ class AIEvidence:
     """One traceable claim. ``confidence`` is ``verified`` only when a
     ``source_url`` backs the claim; otherwise ``unverified``.
 
-    ``source_note`` is the human-readable WHERE — the exact page the claim
+    ``source_note`` is the human-readable WHERE â€” the exact page the claim
     was observed on ("About us", "Contact page", "LinkedIn company page").
     The pipeline demotes a "verified" claim whose source is only a bare
     domain root with no location reported, so an unlocatable citation is
@@ -32,15 +32,22 @@ class AIEvidence:
     source_type: str = ""
     confidence: str = "verified"
     source_note: str = ""
+    source_quote: str = ""
+    verification_method: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "claim": self.claim,
             "source_url": self.source_url,
             "source_type": self.source_type,
             "confidence": self.confidence,
             "source_note": self.source_note,
         }
+        if self.source_quote:
+            result["source_quote"] = self.source_quote
+        if self.verification_method:
+            result["verification_method"] = self.verification_method
+        return result
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "AIEvidence":
@@ -50,6 +57,8 @@ class AIEvidence:
             source_type=d.get("source_type", ""),
             confidence=d.get("confidence", "verified"),
             source_note=d.get("source_note", ""),
+            source_quote=d.get("source_quote", ""),
+            verification_method=d.get("verification_method", ""),
         )
 
 
@@ -68,9 +77,12 @@ class CompanyProfile:
     # e.g. an old dossier). ``client_reason`` is the AI's one-line justification.
     is_our_client: str = ""
     client_reason: str = ""
+    other_emails: list[dict[str, Any]] = field(default_factory=list)
+    # Set by source verification, never copied from a model's website guess.
+    verified_site_domains: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "name": self.name,
             "industry": self.industry,
             "location": self.location,
@@ -78,7 +90,11 @@ class CompanyProfile:
             "facts": [f.to_dict() for f in self.facts],
             "is_our_client": self.is_our_client,
             "client_reason": self.client_reason,
+            "other_emails": [dict(row) for row in self.other_emails],
         }
+        if self.verified_site_domains:
+            result["verified_site_domains"] = list(self.verified_site_domains)
+        return result
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "CompanyProfile":
@@ -90,6 +106,9 @@ class CompanyProfile:
             facts=[AIEvidence.from_dict(f) for f in d.get("facts", [])],
             is_our_client=d.get("is_our_client", ""),
             client_reason=d.get("client_reason", ""),
+            other_emails=[dict(row) for row in (d.get("other_emails") or [])
+                          if isinstance(row, dict)],
+            verified_site_domains=[value for value in (d.get("verified_site_domains") or []) if isinstance(value, str)],
         )
 
 
@@ -189,7 +208,7 @@ class TimingAssessment:
 #: ``"unknown"`` is deliberately not a member: ``intent_timing`` writes it when
 #: the call FAILED (an exception, or an unparseable reply) or when the reply
 #: omitted the key. It is a sentinel for "no observation was made", not an
-#: observation — and because it is a non-empty string, a truthiness test on the
+#: observation â€” and because it is a non-empty string, a truthiness test on the
 #: field paid the +0.5 timing signal for every call that never answered, which
 #: is a bonus for a failure. Scoring credits a real window and nothing else
 #: (see ``LeadScorer.score``), and this tuple is the ONE definition of what
@@ -216,7 +235,7 @@ CRM_STATUSES = (
 
 @dataclass
 class LeadMeta:
-    """User organization metadata for one dossier — deliberately SEPARATE from
+    """User organization metadata for one dossier â€” deliberately SEPARATE from
     :class:`LeadDossier` (which holds the researched payload), so a future
     pipeline re-research can never wipe the user's folders/tags.
 

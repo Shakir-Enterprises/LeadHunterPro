@@ -8,6 +8,8 @@ change surfaces here, not as silent zero-yield in production.
 
 from __future__ import annotations
 
+import pytest
+
 from app.discovery.sources.status import SourceStatus
 from app.phones import soda
 from app.phones.soda import (
@@ -18,18 +20,26 @@ from app.phones.soda import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolate_soda_catalog_from_official_sync(monkeypatch):
+    # These tests pin the SODA connector. Official-source catalog coverage
+    # has independent tests and must not change this connector's fixtures.
+    from app.source_scout import official_sync
+    monkeypatch.setattr(official_sync, "source_coverage", lambda *args, **kwargs: [])
+
+
 # ---------------------------------------------------------------------------
 # coverage map — which (trade, state) each source honestly serves
 # ---------------------------------------------------------------------------
 
 def test_coverage_wa_trades():
-    assert covered_sources("gc") == ["cslb_portal", "de_prequalified", "ia_registration", "wa_license"]
-    assert covered_sources("drywall") == ["cslb_portal", "ia_registration", "wa_license"]
+    assert covered_sources("gc") == ["cslb_portal", "de_prequalified", "wa_license"]
+    assert covered_sources("drywall") == ["cslb_portal", "wa_license"]
     assert covered_sources("demolition") == ["cslb_portal", "de_prequalified", "wa_license"]
 
 
 def test_coverage_tx_trades():
-    assert covered_sources("electrical") == ["cslb_portal", "de_prequalified", "ia_registration", "tdlr_license"]
+    assert covered_sources("electrical") == ["cslb_portal", "de_prequalified", "tdlr_license"]
 
 
 def test_coverage_mechanical_spans_four_states():

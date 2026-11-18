@@ -16,6 +16,10 @@ only way the hook can run offline.
 
 from __future__ import annotations
 
+from tests.fixtures.research_source_support import (
+    DALLAS_SOFTWARE,
+)
+
 import pytest
 
 from app.core.config import settings
@@ -291,12 +295,15 @@ def test_a_not_a_client_lead_never_spends_a_collection(enabled):
             # wipes the company (unreadable site, nothing to cite) and Stage 1c
             # has no industry left to judge.
             "facts": [{
-                "claim": "Dallas Software Group builds estimating platforms",
+                "claim": DALLAS_SOFTWARE.rstrip("."), "source_quote": DALLAS_SOFTWARE,
                 "source_url": "https://dallassoftware.com/about",
                 "source_type": "website",
                 "confidence": "verified",
             }],
         },
+        company_refined_domain="dallassoftware.com",
+        company_pages={"https://dallassoftware.com": "<html>Dallas Software Group</html>",
+            "https://dallassoftware.com/about": "<html>" + DALLAS_SOFTWARE + "</html>"},
         intent_evidence_plugins=[plugin],
     )
     dossier = agent.research("jane@dallassoftware.com", "dallassoftware.com")

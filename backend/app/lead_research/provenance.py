@@ -25,12 +25,15 @@ duplication):
 from __future__ import annotations
 
 import logging
+import json
 import os
 import re
+from dataclasses import replace
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 from app.lead_research.models import AIEvidence
+from app.lead_research.grounding import canonical_url, escape_source_text
 
 logger = logging.getLogger(__name__)
 
@@ -99,19 +102,48 @@ def page_label(url: str) -> tuple[str, str]:
     return _PAGE_LABELS.get(path, ("", ""))
 
 
-def labeled_page_block(url: str, html: str, *, max_chars: int = 4000) -> str:
+def labeled_page_block(url: str, html: str, *, max_chars: int = 3000, requested_url: str = "") -> str:
     """One page's text, labeled with its REAL URL + human name.
 
     ``[PAGE: About us — https://acme.com/about]`` followed by the text, so
     the AI can cite the exact page a claim came from. Returns "" when the
     page yielded nothing readable (the page is then just absent — honest).
     """
-    text = _truncate_to_text(html, max_chars=max_chars)
-    if not text:
+    text = escape_source_text(_truncate_to_text(html, max_chars=max_chars))
+    # Read addresses and identities from the full public DOM before shortening
+    # prose, so a mailto address at the bottom of a long page survives.
+    from app.email.public_addresses import public_addresses
+    from app.lead_research.company_contacts import page_contacts
+    from app.lead_research.service_facts import company_brand_metadata, excerpt_metadata, page_identity_text
+    from app.lead_research.profile_facts import profile_metadata
+    from app.lead_research.contact_sources import contact_metadata
+
+    contact_data = contact_metadata(html, url)
+    emails = public_addresses(html)
+    contacts = page_contacts(html, url)
+    for contact in contacts:
+        contact["evidence_quote"] = escape_source_text(contact["evidence_quote"])
+    text = re.sub(r"\[PUBLIC (EMAILS|CONTACTS|COMPANY PROFILE|COMPANY LINKS|COMPANY CONTACTS)\]|\[RESEARCH EXCERPTS\]|\[COMPANY BRAND\]|\[PAGE REQUEST\]", "[public page text]", text, flags=re.I)
+    if not text and not emails and not contact_data:
         return ""
     label, _ = page_label(url)
     label = label or "Web page"
-    return f"[PAGE: {label} — {url}]\n{text}\n"
+    metadata = "[PUBLIC EMAILS] " + " ".join(emails) + "\n"
+    metadata += re.sub(r"\[PAGE REQUEST\]|\[PAGE:", "[page text]", contact_data, flags=re.I)
+    if contacts:
+        metadata += "[PUBLIC CONTACTS] " + json.dumps(contacts, ensure_ascii=False) + "\n"
+    # App-generated metadata contains verbatim page strings. A citation marker
+    # inside one of those strings is still untrusted page content.
+    metadata += re.sub(r"\[PAGE REQUEST\]", "[page request text]", re.sub(r"\[PAGE:", "[page text:", excerpt_metadata(html), flags=re.I), flags=re.I)
+    metadata += re.sub(r"\[PAGE:", "[page text:", company_brand_metadata(html), flags=re.I)
+    metadata += re.sub(r"\[PAGE REQUEST\]|\[PAGE:", "[page text]", profile_metadata(html, url), flags=re.I)
+    if canonical_url(requested_url) and canonical_url(requested_url) != canonical_url(url):
+        metadata += "[PAGE REQUEST] " + json.dumps({"url": canonical_url(requested_url), "final_url": canonical_url(url)}) + "\n"
+    identity = escape_source_text(page_identity_text(html))
+    identity = re.sub(r"\[PUBLIC (EMAILS|CONTACTS|COMPANY PROFILE|COMPANY LINKS|COMPANY CONTACTS)\]|\[RESEARCH EXCERPTS\]|\[PAGE IDENTITY\]|\[COMPANY BRAND\]|\[PAGE REQUEST\]", "[public page text]", identity, flags=re.I)
+    if identity:
+        metadata += "[PAGE IDENTITY] " + identity + "\n"
+    return f"[PAGE: {label} — {url}]\n{metadata}{text}\n"
 
 
 def find_linkedin_company_url(results: list[dict[str, Any]]) -> str:
@@ -154,7 +186,7 @@ def linkedin_block(url: str, extract: Callable[[str], str], *, max_chars: int = 
         text = ""
     if not text:
         return ""
-    text = re.sub(r"\s+", " ", text).strip()
+    text = escape_source_text(text)
     return f"[PAGE: LinkedIn — {url}]\n{text[:max_chars]}\n"
 
 
@@ -216,13 +248,8 @@ def guard_evidence_location(facts: list[AIEvidence]) -> list[AIEvidence]:
                 "Location guard: '%.60s' demoted to unverified — source %r names no exact page",
                 f.claim, f.source_url,
             )
-            out.append(AIEvidence(
-                claim=f.claim,
-                source_url=f.source_url,
-                source_type=f.source_type,
-                confidence="unverified",
-                source_note=f.source_note or "source location not reported",
-            ))
+            out.append(replace(f, confidence="unverified",
+                               source_note=f.source_note or "source location not reported"))
         else:
             out.append(f)
     return out

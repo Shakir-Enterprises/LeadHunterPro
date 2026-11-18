@@ -66,6 +66,7 @@ _ABANDONED_FIT_PREFIXES = (
     "Junk/placeholder address — ",
     "Dead/expired domain — ",
     "Generic email — ",
+    "SMS gateway address — ",
 )
 
 
@@ -398,6 +399,9 @@ def regate_verdict(dossier: LeadDossier) -> tuple[str, float]:
 
     # TODAY'S score, not the stored one — see the docstring.
     score = rescore_dossier(dossier)
+    from app.email.email_cleaner import SMS_GATEWAY_DOMAINS
+    if (dossier.email or "").rsplit("@", 1)[-1].strip().lower() in SMS_GATEWAY_DOMAINS:
+        return "skip", score
 
     ind = (dossier.company.industry or "").lower()
     if ind and not _is_construction(ind):

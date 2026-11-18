@@ -1,6 +1,6 @@
 """Campaign edits apply to future work while retaining sent history."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from app.campaigns.scheduler import _iso
 from app.email_accounts import google
@@ -75,7 +75,9 @@ def test_edit_all_settings_preserves_sent_and_updates_pending(tmp_path, monkeypa
     }
     assert next(s for s in rows if s["email"] == "a@x.com" and s["step"] == 0)["subject"].startswith("Estimating")
     queued = next(s for s in rows if s["email"] == "a@x.com" and s["step"] == 1)
-    assert queued["not_before"] == _iso(NOW + timedelta(days=5))
+    completed = next(s for s in rows if s["email"] == "a@x.com" and s["step"] == 0)
+    sent_at = datetime.fromisoformat(completed["sent_at"])
+    assert queued["not_before"] == _iso(sent_at + timedelta(days=5))
 
 
 def test_running_campaign_can_replace_deleted_sender(tmp_path, monkeypatch):

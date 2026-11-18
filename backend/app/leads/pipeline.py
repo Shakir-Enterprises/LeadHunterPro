@@ -23,6 +23,7 @@ passes, allows a graceful stop.
 
 from __future__ import annotations
 
+from app.ai.coordinator import ai_owner, research_job
 import logging
 import sqlite3
 import threading
@@ -43,6 +44,7 @@ from app.discovery.query_expansion import (
 from app.discovery.sources.plan_holder_source import PlanHolderSource
 from app.discovery.sources.status import SourceStatus
 from app.discovery.tradefold import normalize_trade
+from app.leads.query_fit import QueryCoverage, mailbox_kind, mailbox_priority, company_domain_key, researched_contact_count, query_fit_domain_count
 from app.discovery.yield_learning import segment_key
 from app.company_profile import get_profile
 
@@ -181,6 +183,7 @@ def _build_discovery_orchestrator(
     skip_pdfs: set[str] | None = None,
     yield_store: Any | None = None,
     candidate_store: Any | None = None,
+    cancel: Callable[[], bool] | None = None,
 ) -> Any:
     """Build the multi-source discovery orchestrator (CLAUDE.md §8).
 
@@ -199,11 +202,13 @@ def _build_discovery_orchestrator(
     orch = SourceOrchestrator()
     orch.register(DirectoryCrawlSource())
     orch.register(_SkipAwarePlanHolder(
-        skip_pdfs, yield_store=yield_store, candidate_store=candidate_store,
+        skip_pdfs, yield_store=yield_store, candidate_store=candidate_store, cancel=cancel,
     ))
     # Inc 2: the SAME learning stores ride the web-search lane so LLM-invented
     # web angles (layer 'web') dispatch, rotate, and earn/die in the Phase G
     # yield loop exactly like the plan-holder dorks.
+    if SearchProviderSource._public_cursor is None:
+        SearchProviderSource._public_cursor = 0
     orch.register(SearchProviderSource(
         yield_store=yield_store, candidate_store=candidate_store,
     ))
@@ -256,6 +261,7 @@ def run_discovery(
     skip_pdfs: set[str] | None = None,
     yield_store: Any | None = None,
     candidate_store: Any | None = None,
+    cancel: Callable[[], bool] | None = None,
 ) -> tuple[SourceStatus, list[dict], dict]:
     """One multi-source live discovery pass for trade+location.
 
@@ -275,9 +281,11 @@ def run_discovery(
     # the cold-start guard holds until real trial evidence exists.
     _run_discovery_generation(yield_store, candidate_store)
 
-    orch = _build_discovery_orchestrator(skip_pdfs, yield_store, candidate_store)
+    orch = _build_discovery_orchestrator(skip_pdfs, yield_store, candidate_store, cancel=cancel)
+    search_trade = normalize_trade(trade)
     companies, meta = orch.discover(
         industry=trade, location=location, limit=limit,
+        record_priority=lambda record: int(bool(search_trade) and _fold_record_trade(record) == search_trade),
     )
 
     # Thread the plan-holder lane's PDF URLs to the top level so the pass loop
@@ -435,12 +443,12 @@ def _email_probes_for_demand(remaining: int, n_locs: int = 1) -> int:
     pass is enough.  Large runs (100+) need a wider probe set per pass to
     surface enough emails; the formula doubles the base at ~100 remaining and
     plateaus at 4× the base (~48) to avoid runaway fetch volume.  The loc
-    count divides the budget so multi-market sweeps don't over-probe in each
-    metro.
+    count divides the extra budget, while every market keeps the base crawl
+    allowance. Otherwise an expanded small search crawls only its first site.
     """
     base = _BASE_EMAIL_PROBES_PER_PASS
     scale = max(1.0, min(4.0, remaining / 50.0))
-    return max(base, int(base * scale)) // max(1, n_locs)
+    return max(base, int(base * scale) // max(1, n_locs))
 
 
 #: Generic mailboxes are a real company email but a poor research start —
@@ -452,21 +460,44 @@ _GENERIC_MAILBOX_PREFIXES = (
 )
 
 
-def _find_site_email(discover: Callable[[str], Any], url: str) -> str:
-    """Find ONE real email on a company's website, or ''."""
+def _find_site_emails(discover: Callable[[str], Any], url: str) -> list[tuple[str, str]]:
+    """Find ALL real emails on a company's website, returning (email, source_url) pairs.
+
+    Prioritizes relevant departments, unclassified addresses and general
+    contacts ahead of unrelated HR/PR/scheduling mailboxes. All evidenced valid
+    addresses remain available; spelling alone never confirms a person.
+    """
     website = url if url.startswith(("http://", "https://")) else f"https://{url}"
     try:
         result = discover(website)
     except Exception:  # noqa: BLE001 - an uncooperative website is not fatal
-        return ""
+        return []
     emails = (result or {}).get("emails") or []
     if not emails:
-        return ""
+        return []
+    sources = (result or {}).get("sources") or {}
+
+    pairs: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
     for e in emails:
-        local = e.split("@", 1)[0].lower().strip()
-        if local and local not in _GENERIC_MAILBOX_PREFIXES:
-            return e
-    return emails[0]
+        e_clean = e.strip().lower()
+        if not e_clean or e_clean in seen:
+            continue
+        seen.add(e_clean)
+        if mailbox_kind(e_clean) == 'invalid':
+            continue
+        src = sources.get(e_clean) or sources.get(e) or website
+        pairs.append((e_clean, src))
+
+    # Retain every evidenced address; mailbox spelling never binds a person.
+    return sorted(pairs, key=lambda pair: mailbox_priority(pair[0]))
+
+
+def _find_site_email(discover: Callable[[str], Any], url: str) -> str:
+    """Find ONE real email on a company's website, or '' (backward compatibility)."""
+    pairs = _find_site_emails(discover, url)
+    return pairs[0][0] if pairs else ""
 
 
 def _fold_record_trade(record: dict) -> str:
@@ -487,6 +518,7 @@ def company_records_to_leads(
     *,
     email_discover: Callable[[str], Any] | None = None,
     max_probes: int = _BASE_EMAIL_PROBES_PER_PASS,
+    probed_domains: set[str] | None = None,
 ) -> tuple[list[dict], dict[str, int]]:
     """Convert discovery records (ANY source) into ``(email, domain)`` leads.
 
@@ -513,7 +545,7 @@ def company_records_to_leads(
     # directory profile page), bounded to the per-pass working set.
     candidates = [
         (i, r) for i, r in enumerate(records)
-        if "plan_holder" not in r and (r.get("website") or "").strip()
+        if "plan_holder" not in r and not r.get("direct_emails") and (r.get("website") or "").strip()
     ][:max_probes]
 
     website_leads: list[dict] = []
@@ -525,51 +557,65 @@ def company_records_to_leads(
         "no_email": 0,
     }
 
-    def _probe(item: tuple[int, dict]) -> tuple[int, dict | None]:
+    def _probe(item: tuple[int, dict]) -> tuple[int, list[dict]]:
         i, record = item
         website = record["website"]
-        email = _find_site_email(discover, website)
-        if not email:
-            return i, None
-        return i, {
-            "email": email,
-            "domain": _domain_from_website(website),
-            "company": record.get("company_name", ""),
-            "person": "",
-            "source_url": record.get("source_url") or website,
-            # Layer-1 dork attribution (Phase G), passed through for credit.
-            "_discovery_dork": record.get("_discovery_dork", ""),
-            # P1 trade routing: the record's trade label (classifier or
-            # source-native) folds to a canonical slug here so it flows into
-            # the pending cache — previously DROPPED at exactly this seam
-            # (the cross-trade leak's root cause #2). '' = honest unknown.
-            "trade": _fold_record_trade(record),
-        }
+        domain = _domain_from_website(website)
+        if probed_domains is not None and domain:
+            probed_domains.add(domain)
+        site_emails = _find_site_emails(discover, website)
+        if not site_emails:
+            return i, []
+        dork = record.get("_discovery_dork", "")
+        trade = _fold_record_trade(record)
+        company_name = record.get("company_name", "")
+        leads = []
+        for email, source_url in site_emails:
+            leads.append({
+                "email": email,
+                "domain": domain,
+                "company": company_name,
+                "person": "",
+                "source_url": source_url or record.get("source_url") or website,
+                # Layer-1 dork attribution (Phase G), passed through for credit.
+                "_discovery_dork": dork,
+                # P1 trade routing: the record's trade label (classifier or
+                # source-native) folds to a canonical slug here so it flows into
+                # the pending cache. '' = honest unknown.
+                "trade": trade,
+            })
+        return i, leads
 
     if candidates:
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=20) as pool:
             for res in pool.map(_probe, candidates):
-                i, lead = res
-                if lead is None:
+                i, site_leads = res
+                if not site_leads:
                     stats["no_email"] += 1
                     continue
-                key = (lead["email"], lead["domain"])
-                if key in plan_keys:
-                    # The site HAS this address but the plan-holder lane already
-                    # captured it — not a new lead, and NOT a no-email site.
-                    # Count it honestly (CLAUDE.md §6) so telemetry never blends
-                    # "no public email" with "already known".
-                    stats["dup_plan"] += 1
-                    continue
-                plan_keys.add(key)
-                website_leads.append(lead)
-                stats["with_email"] += 1
+                site_added = False
+                for lead in site_leads:
+                    key = (lead["email"], lead["domain"])
+                    if key in plan_keys:
+                        # The site HAS this address but the plan-holder lane already
+                        # captured it — not a new lead, and NOT a no-email site.
+                        stats["dup_plan"] += 1
+                        continue
+                    plan_keys.add(key)
+                    website_leads.append(lead)
+                    site_added = True
+                if site_added:
+                    stats["with_email"] += 1
+                elif not any((l["email"], l["domain"]) in plan_keys for l in site_leads):
+                    stats["no_email"] += 1
 
     return plan_leads + website_leads, stats
 
 
 def extract_email_leads(records: list[dict]) -> list[dict]:
-    """Pull (email, domain) leads from plan-holder metadata, deduplicated."""
+    """Pull (email, domain) leads from plan-holder metadata and direct source emails, deduplicated."""
+    from app.email.email_cleaner import is_acceptable_email
+
     leads: list[dict] = []
     seen: set[str] = set()
     for rec in records:
@@ -594,6 +640,26 @@ def extract_email_leads(records: list[dict]) -> list[dict]:
                     # surfaced this lead's PDF, for working-lead credit.
                     "_discovery_dork": rec.get("_discovery_dork", ""),
                     # P1 trade routing (same fold as the website lane above).
+                    "trade": _fold_record_trade(rec),
+                }
+            )
+        for raw_email in rec.get("direct_emails") or []:
+            email = (raw_email or "").strip().lower()
+            if "@" not in email or not is_acceptable_email(email):
+                continue
+            direct_dom = _domain_from_website(rec.get("website", "")) or email.split("@", 1)[1]
+            key = (email, direct_dom)
+            if key in seen:
+                continue
+            seen.add(key)
+            leads.append(
+                {
+                    "email": email,
+                    "domain": direct_dom,
+                    "company": rec.get("company_name", ""),
+                    "person": "",
+                    "source_url": rec.get("source_url") or rec.get("website") or "",
+                    "_discovery_dork": rec.get("_discovery_dork", ""),
                     "trade": _fold_record_trade(rec),
                 }
             )
@@ -848,7 +914,7 @@ def discover_until_target(
             )
         status, records, meta = run_discovery(
             trade, loc, max(target * 4, 4), skip_pdfs=pdfs_seen,
-            yield_store=_discovery_yield, candidate_store=_discovery_candidates,
+            yield_store=_discovery_yield, candidate_store=_discovery_candidates, cancel=cancel,
         )
         pass_urls = meta.get("pdf_urls") or []
         pdfs_seen.update(pass_urls)
@@ -888,7 +954,6 @@ def discover_until_target(
                 if dom in seen_domains:
                     seen_domain_count += 1
                     continue
-                seen_domains.add(dom)
             unseen_records.append(rec)
         if seen_domain_count and emit:
             emit(
@@ -906,7 +971,11 @@ def discover_until_target(
         # filter ALSO drops already-researched emails at discovery TIME, so a
         # re-run of the same query surfaces genuinely NEW dossiers instead of
         # the researched flood that "kaisi research hai" complained about.
-        new_leads, disco_stats = company_records_to_leads(unseen_records)
+        new_leads, disco_stats = company_records_to_leads(
+            unseen_records,
+            max_probes=_email_probes_for_demand(max(target - len(leads), 1)),
+            probed_domains=seen_domains,
+        )
         raw_fresh = [
             l for l in new_leads
             if (l["email"], l["domain"]) not in seen
@@ -1070,8 +1139,7 @@ _STREAM_PLATEAU_NONWORKING = 8
 def _is_visible(dossier: Any) -> bool:
     """True when a researched dossier will actually SHOW in the leads list.
 
-    This is the user's "working lead" definition — the count ``run_full``
-    drives toward. It MUST agree with the leads page, which re-gates stored
+    Visibility is separate from request coverage. This agrees with the leads page, which re-gates stored
     dossiers through ``regate_recommendation`` (dead domain / non-construction /
     sub-threshold are hidden as ``skip``). A fallback to the stored
     recommendation covers non-LeadDossier doubles used in unit tests.
@@ -1101,6 +1169,7 @@ def run_research(
     search_name: str = "",
     folder: str = "",
     user_id: str = "",
+    coverage: QueryCoverage | None = None,
 ) -> list[dict]:
     """Run the full AI research pipeline for each lead.
 
@@ -1173,6 +1242,9 @@ def run_research(
     # not squandered).
     write_lock = threading.Lock()
 
+    coverage = coverage or QueryCoverage(trade, location)
+
+    @ai_owner(user_id, cancel=cancel)
     def _work(idx: int) -> tuple[int, dict] | None:
         """Research ONE lead (run on a pool thread).
 
@@ -1242,6 +1314,7 @@ def run_research(
                 # are today's, not the research-time ones.
                 entry = _entry_from_dossier(existing, instant=False)
                 entry["cached"] = True
+                entry.update(coverage.result_fields(existing, visible=_is_visible(existing), new=False))
                 if emit:
                     emit(
                         "research", i, total,
@@ -1298,7 +1371,8 @@ def run_research(
                     if pending_store is not None:
                         pending_store.remove([email])
             elapsed = time.monotonic() - t0
-            working = _is_visible(d)
+            coverage_fields = coverage.result_fields(d, visible=_is_visible(d))
+            working = coverage_fields['working']
             # Layer-1 dork-yield credit (Phase G): a dork-attributed company
             # that becomes a WORKING lead credits its producing dork. Only
             # with a dork label — an unattributable lead credits nothing
@@ -1322,6 +1396,7 @@ def run_research(
                 # True = this newly-researched dossier WILL show in the leads
                 # list. Only these count toward the user's target quantity.
                 "working": working,
+                **coverage_fields,
             }
             if emit:
                 emit(
@@ -1424,6 +1499,7 @@ def _instant_serve(
     store: Any | None = None,
     pending_store: Any | None = None,
     user_id: str = "",
+    coverage: QueryCoverage | None = None,
 ) -> list[dict[str, Any]]:
     """P7 Phase 0: claim SHARED already-researched dossiers instantly.
 
@@ -1433,10 +1509,14 @@ def _instant_serve(
     buffer so discovery never re-surfaces it) and emits it through the
     normal ``research`` phase so the live feed shows it like any lead.
     """
+    from app.lead_research.scoring import regate_recommendation
+    coverage = coverage or QueryCoverage(query.trade, query.location)
     served = store.serve_shared(
         query.target_emails,
-        trade=normalize_trade(query.trade), location=query.location,
-        user_id=user_id,
+        # Research can name several trades while its legacy index stores one.
+        trade='', location=query.location, user_id=user_id,
+        accept=lambda d: coverage.accepts(d, recommendation=regate_recommendation(d)),
+        company_key=lambda d: company_domain_key(d.domain),
     )
     entries: list[dict[str, Any]] = []
     for i, d in enumerate(served, 1):
@@ -1450,6 +1530,7 @@ def _instant_serve(
         if pending_store is not None:
             pending_store.remove([d.email])
         entry = _entry_from_dossier(d)
+        entry.update(coverage.result_fields(d, visible=_is_visible(d), recommendation=entry['recommendation']))
         entries.append(entry)
         if emit:
             emit(
@@ -1461,6 +1542,7 @@ def _instant_serve(
     return entries
 
 
+@research_job
 def run_full(
     query: ResearchQuery,
     emit: EmitFn | None = None,
@@ -1472,6 +1554,7 @@ def run_full(
     cooldown_seconds: int | None = None,
     user_id: str = "",
     email_classifier: Callable[[str], dict] | None = None,
+    prior_results: list[dict] | None = None,
 ) -> dict[str, Any]:
     """Run discovery (looped to target) then AI research, in one call.
 
@@ -1483,9 +1566,10 @@ def run_full(
     working data"): the run does NOT stop when ``target_emails`` raw emails
     are gathered — that counted dead/refined-out emails too, so the visible
     result was short of what was asked. It now loops TOP-UP ROUNDS: gather a
-    batch (cache + live), research it, count only the dossiers that will
-    actually SHOW in the leads list (``working`` — dead-domain and skip-score
-    do not count), and if the working count is short of the target, gather
+    batch (cache + live), research it, count source-confirmed query-fit company domains
+    with suitable contact-now recipients (``working``). Nurture-only,
+    unknown, mismatched or duplicate
+    companies remain stored without target credit, and if the working count is short of the target, gather
     ANOTHER batch. The loop stops when the target is reached, the user
     cancels, or the sources are drained (honest ``shortfall`` + reason —
     never fabricated to hit the number).
@@ -1545,6 +1629,13 @@ def run_full(
             "discovery_passes": pass_log,
             "results": [],
             "working_leads": 0,
+            "researched_contacts": 0,
+            "query_coverage_count": 0,
+            "coverage_unit": "raw_email",
+            "requested": query.target_emails,
+            "shortfall": max(0, query.target_emails - len(leads)),
+            "shortfall_reason": ((pass_log[-1].get('reason') if pass_log else '')
+                                 or 'no_more_leads') if len(leads) < query.target_emails else '',
         }
 
     # PHASE 0 (P7 instant serve): claim SHARED, already-researched dossiers
@@ -1554,23 +1645,40 @@ def run_full(
     # instant (no discovery, no research). Partial fulfilment -> discovery
     # only chases the REMAINDER.
     original_query = query
+    prior_results = list(prior_results or [])
+    coverage = QueryCoverage(query.trade, query.location, prior_results)
+    prior_working = coverage.count
+    if prior_working >= query.target_emails:
+        return {'query': query.describe(), 'trade': query.trade, 'location': query.location,
+                'target_emails': query.target_emails, 'requested': query.target_emails,
+                'results': prior_results, 'leads_found': len(prior_results),
+                'researched_contacts': researched_contact_count(prior_results),
+                'coverage_unit': 'company_domain', 'query_coverage_count': coverage.query_count,
+                'working_leads': prior_working, 'shortfall': 0, 'shortfall_reason': '',
+                'discovery_passes': [], 'instant_served': 0}
+    if prior_working:
+        query = replace(query, target_emails=query.target_emails - prior_working)
+    attempted.update((r['email'], r.get('domain', '')) for r in prior_results
+                     if isinstance(r, dict) and r.get('email') and not r.get('error'))
     instant: list[dict[str, Any]] = []
     if store is not None and user_id:
         instant = _instant_serve(
             query, emit=emit, store=store, pending_store=pending_store,
-            user_id=user_id,
+            user_id=user_id, coverage=coverage,
         )
         if len(instant) >= query.target_emails:
             return {
-                "query": query.describe(),
+                "query": original_query.describe(),
                 "trade": query.trade,
                 "location": query.location,
-                "target_emails": query.target_emails,
-                "leads_found": len(instant),
+                "target_emails": original_query.target_emails,
+                "leads_found": len(prior_results) + len(instant),
+                "researched_contacts": researched_contact_count(prior_results + instant),
+                "coverage_unit": "company_domain", "query_coverage_count": coverage.query_count,
                 "discovery_passes": [],
-                "results": instant,
-                "working_leads": len(instant),
-                "requested": query.target_emails,
+                "results": prior_results + instant,
+                "working_leads": coverage.count,
+                "requested": original_query.target_emails,
                 "shortfall": 0,
                 "shortfall_reason": "",
                 "instant_served": len(instant),
@@ -1596,14 +1704,14 @@ def run_full(
             query, emit=emit, cancel=cancel, store=store, paused=paused,
             pending_store=pending_store, cooldown_seconds=cooldown_seconds,
             user_id=user_id, email_classifier=email_classifier,
+            prior_results=None, coverage=coverage,
         )
-        if instant:
+        if instant or prior_results:
             # Merge the instant serve back on top: the run's real delivery is
             # instant pool leads + freshly discovered ones, measured against
             # the ORIGINAL target.
-            outcome["results"] = instant + outcome["results"]
-            outcome["working_leads"] = (
-                int(outcome.get("working_leads") or 0) + len(instant))
+            outcome["results"] = prior_results + instant + outcome["results"]
+            outcome["working_leads"] = coverage.count
             outcome["leads_found"] = len(outcome["results"])
             outcome["shortfall"] = max(
                 0, original_query.target_emails - outcome["working_leads"])
@@ -1611,6 +1719,9 @@ def run_full(
             outcome["requested"] = original_query.target_emails
             outcome["query"] = original_query.describe()
         outcome["instant_served"] = len(instant)
+        outcome['researched_contacts'] = researched_contact_count(outcome['results'])
+        outcome['coverage_unit'] = 'company_domain'
+        outcome['query_coverage_count'] = coverage.query_count
         return outcome
 
     pass_log: list[dict] = []
@@ -1644,7 +1755,7 @@ def run_full(
             pending_store=pending_store,
             trade=query.trade, location=query.location,
             search_name=query.search_name, folder=query.folder,
-            user_id=user_id,
+            user_id=user_id, coverage=coverage,
         )
         working = sum(1 for e in results if e.get("working"))
         if working <= prev_working:
@@ -1667,12 +1778,8 @@ def run_full(
     if cancel is not None and cancel() and not shortfall_reason:
         shortfall_reason = "harvest_budget_expired"
 
-    if instant:
-        # Merge the instant serve back on top: the run's real delivery is
-        # instant pool leads + freshly discovered ones, measured against the
-        # ORIGINAL target.
-        results = instant + results
-        working += len(instant)
+    results = prior_results + instant + results
+    working = coverage.count
 
     return {
         "query": original_query.describe(),
@@ -1680,6 +1787,8 @@ def run_full(
         "location": query.location,
         "target_emails": original_query.target_emails,
         "leads_found": len(results),
+        "researched_contacts": researched_contact_count(results),
+        "coverage_unit": "company_domain", "query_coverage_count": coverage.query_count,
         "discovery_passes": pass_log,
         "results": results,
         "working_leads": working,
@@ -1701,6 +1810,8 @@ def _run_full_streaming(
     cooldown_seconds: int | None = None,
     user_id: str = "",
     email_classifier: Callable[[str], dict] | None = None,
+    prior_results: list[dict] | None = None,
+    coverage: QueryCoverage | None = None,
 ) -> dict[str, Any]:
     """Streaming producer/consumer run_full (Phase D).
 
@@ -1736,6 +1847,11 @@ def _run_full_streaming(
     if cooldown_seconds is None:
         cooldown_seconds = settings.LEAD_REENRICHMENT_COOLDOWN_SECONDS
     concurrency = max(1, settings.LEADS_CONCURRENCY)
+    if coverage is None:
+        coverage = QueryCoverage(query.trade, query.location, prior_results)
+        initial_working = coverage.count
+    else:
+        initial_working = 0
     target_emails = query.target_emails
 
     # ONE agent shared across consumer threads — the same sharing model as
@@ -1785,8 +1901,8 @@ def _run_full_streaming(
     seen_pdfs: set[str] = set()
     producer_done = False
     shortfall_reason = ""
-    working = 0
-    results: list[dict] = []
+    working = initial_working
+    results: list[dict] = list(prior_results or [])
     pass_log: list[dict] = []
     consecutive_nonworking = 0
     plateau_flag = False
@@ -1861,7 +1977,7 @@ def _run_full_streaming(
             qe = {"trade_variants": [], "location_variants": [],
                   "reason": f"expansion error: {exc}"}
         if qe.get("trade_variants"):
-            variants = qe["trade_variants"]
+            variants = list(dict.fromkeys([query.trade, *qe["trade_variants"]]))
         if qe.get("location_variants"):
             # Geo breadth (Phase K): never let an AI rewrite replace or narrow
             # the user's OWN market out of the run. The literal location is
@@ -1956,7 +2072,7 @@ def _run_full_streaming(
                     break
                 w = working
             got_new = False
-            for pass_idx in range(max(2, min(sweep, target_emails))):
+            for pass_idx in range(sweep):
                 if not _wait_if_paused(paused, cancel):
                     return
                 with state_lock:
@@ -1970,8 +2086,8 @@ def _run_full_streaming(
                 # consumers report consecutive non-working research, and a bad
                 # sample from loc_variants[0] must not pre-empt the 7 other
                 # markets the rest of this sweep will still search.
-                trade = variants[pass_idx % n_trades]
-                loc = loc_variants[(pass_idx // n_trades) % n_locs]
+                trade = variants[(pass_idx // n_locs) % n_trades]
+                loc = loc_variants[pass_idx % n_locs]
                 limit = max(10, (target_emails - w) * 2)
                 try:
                     # Same pre-search report as the serial loop: the moment a
@@ -1988,7 +2104,7 @@ def _run_full_streaming(
                     status, records, meta = run_discovery(
                         trade, loc, limit, skip_pdfs=seen_pdfs,
                         yield_store=_discovery_yield,
-                        candidate_store=_discovery_candidates,
+                        candidate_store=_discovery_candidates, cancel=cancel,
                     )
                 except Exception as exc:  # noqa: BLE001 - a bad pass never kills the run
                     logger.info("streaming discovery pass %d failed: %s",
@@ -2014,11 +2130,11 @@ def _run_full_streaming(
                     if dom:
                         if dom in seen_domains:
                             continue
-                        seen_domains.add(dom)
                     unseen_records.append(rec)
                 new_leads, _stats = company_records_to_leads(
                     unseen_records,
                     max_probes=_email_probes_for_demand(target_emails - w, n_locs),
+                    probed_domains=seen_domains,
                 )
                 fresh: list[dict] = []
                 for l in new_leads:
@@ -2164,6 +2280,7 @@ def _run_full_streaming(
                 break
             rounds += 1
 
+    @ai_owner(user_id, cancel=cancel)
     def _producer() -> None:
         nonlocal producer_done, shortfall_reason
         try:
@@ -2182,6 +2299,7 @@ def _run_full_streaming(
                     else:
                         shortfall_reason = shortfall_reason or "discovery_exhausted"
 
+    @ai_owner(user_id, cancel=cancel)
     def _research_one(email: str, domain: str, source_url: str, dork: str,
                       t0: float) -> dict | None:
         """Single buffered-lead research — same logic as run_research._work.
@@ -2222,6 +2340,7 @@ def _run_full_streaming(
                     "timing": existing.timing.window if existing.timing else "",
                     "sources_checked": existing.sources_checked,
                     "elapsed_s": 0.0, "cached": True, "working": False,
+                    **coverage.result_fields(existing, visible=_is_visible(existing), new=False),
                     "message": f"{email} -> CACHED (already researched)",
                 }
         try:
@@ -2248,7 +2367,8 @@ def _run_full_streaming(
                         )
                     pending_store.remove([email])
             elapsed = time.monotonic() - t0
-            vis = _is_visible(d)
+            coverage_fields = coverage.result_fields(d, visible=_is_visible(d))
+            vis = coverage_fields['working']
             # Layer-1 dork-yield credit (Phase G + I) — same as run_research._work,
             # now segment-tagged so the trial lands on the (dork, trade|location)
             # row and coverage is targeted per segment.
@@ -2268,6 +2388,7 @@ def _run_full_streaming(
                 "sources_checked": d.sources_checked,
                 "elapsed_s": round(elapsed, 1),
                 "working": vis,
+                **coverage_fields,
                 "message": (
                     f"{email} -> company={d.company.name[:30]!r} person="
                     f"{d.person.name!r} bound={d.person.bound} "
@@ -2379,6 +2500,8 @@ def _run_full_streaming(
         "location": query.location,
         "target_emails": target_emails,
         "leads_found": len(final_results),
+        "researched_contacts": researched_contact_count(final_results),
+        "coverage_unit": "company_domain", "query_coverage_count": coverage.query_count,
         "discovery_passes": list(pass_log),
         "results": final_results,
         "working_leads": final_working,

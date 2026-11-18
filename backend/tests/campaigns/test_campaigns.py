@@ -53,7 +53,7 @@ def _dossier(email: str, company: str = "Acme Corp",
 class Clock:
     """Mutable fake clock — tests advance it instead of sleeping."""
 
-    def __init__(self, start: datetime = NOW):
+    def __init__(self, start: datetime = NOW.replace(hour=16, minute=0, second=0)):
         self.now = start
 
     def __call__(self) -> datetime:
@@ -76,6 +76,7 @@ def _setup(tmp_path, monkeypatch, *, clock: Clock | None = None):
     from app.auth.models import UserStore
     import app.auth.dependencies as deps
 
+    test_clock = clock or Clock()
     user_store = UserStore(db_path=str(tmp_path / "users.db"))
     monkeypatch.setattr(deps, "_user_store", lambda: user_store)
     user = user_store.create("testuser", "test@example.com", "password")
@@ -86,9 +87,13 @@ def _setup(tmp_path, monkeypatch, *, clock: Clock | None = None):
     )
 
     email_store = EmailAccountStore(db_path=str(tmp_path / "users.db"))
+    # The scheduler runs at its injected 16:00 clock, which can be later than
+    # wall time. Keep ordinary fixtures fresh through the one-hour cooldown;
+    # expiry tests below explicitly replace this timestamp before running.
+    token_expires_at = max(NOW, test_clock()) + timedelta(hours=2)
     email_store.connect(user.id, "sender@gmail.com",
                         access_token="AT-1", refresh_token="RT-1",
-                        token_expires_at=_iso(NOW + timedelta(hours=1)))
+                        token_expires_at=_iso(token_expires_at))
     account_id = email_store.list_for_user(user.id)[0]["id"]
 
     campaign_store = CampaignStore(db_path=str(tmp_path / "campaigns.db"))
@@ -107,7 +112,7 @@ def _setup(tmp_path, monkeypatch, *, clock: Clock | None = None):
 
     sched = CampaignScheduler(
         campaign_store, email_store, lead_store,
-        clock=clock or Clock(), rng=lambda a, b: b,  # always the max gap
+        clock=test_clock, rng=lambda a, b: b,  # always the max gap
     )
     return {"client": client, "user": user, "email_store": email_store,
             "account_id": account_id, "store": campaign_store,
@@ -215,8 +220,9 @@ def test_store_sent_today_is_per_account(tmp_path):
                         (c2["id"], "c@x.com")]:
         s = store.next_pending(cid)
         store.mark_sent(s["id"], subject="s", sent_at=_iso(NOW))
-    assert store.sent_today_for_account(7, _iso(NOW)[:10]) == 3
-    assert store.sent_today_for_account(9, _iso(NOW)[:10]) == 0
+    pakistan_date = NOW.astimezone(PAKISTAN_TZ).date().isoformat()
+    assert store.sent_today_for_account(7, pakistan_date) == 3
+    assert store.sent_today_for_account(9, pakistan_date) == 0
 
 
 def test_store_already_sent_exclusion(tmp_path):
@@ -305,7 +311,7 @@ def test_scheduler_429_pauses_then_self_resumes(tmp_path, monkeypatch):
     c = ctx["store"].get(c["id"], ctx["user"].id)
     assert c["status"] == "paused"
     assert c["paused_reason"] == "rate_limited"
-    assert c["resume_at"] > _iso(NOW)
+    assert c["resume_at"] > _iso(ctx["sched"]._clock())
 
     # Not yet: cooldown active.
     ctx["sched"]._clock.advance(60)
@@ -346,7 +352,7 @@ def test_scheduler_refreshes_expired_token(tmp_path, monkeypatch):
     conn = sqlite3.connect(str(tmp_path / "users.db"))
     conn.execute(
         "UPDATE email_accounts SET token_expires_at = ? WHERE id = ?",
-        (_iso(NOW - timedelta(hours=1)), ctx["account_id"]),
+        (_iso(ctx["sched"]._clock() - timedelta(hours=1)), ctx["account_id"]),
     )
     conn.commit()
     conn.close()
@@ -372,7 +378,7 @@ def test_scheduler_refresh_failure_pauses(tmp_path, monkeypatch):
     conn = sqlite3.connect(str(tmp_path / "users.db"))
     conn.execute(
         "UPDATE email_accounts SET token_expires_at = ? WHERE id = ?",
-        (_iso(NOW - timedelta(hours=1)), ctx["account_id"]),
+        (_iso(ctx["sched"]._clock() - timedelta(hours=1)), ctx["account_id"]),
     )
     conn.commit()
     conn.close()
@@ -394,7 +400,8 @@ def test_scheduler_missing_lead_fails_send(tmp_path, monkeypatch):
     c = ctx["store"].create(
         ctx["user"].id, account_id=ctx["account_id"], name="ghosts",
         subject="s", body="b", emails=["ghost@nowhere.com"],
-        start_at=_iso(NOW - timedelta(minutes=1)),
+        start_at=_iso(ctx["sched"]._clock().astimezone(PAKISTAN_TZ).replace(
+            hour=0, minute=0, second=0) - timedelta(days=1)),
     )
     ctx["sched"].run_once()
     sends = ctx["store"].sends(c["id"], ctx["user"].id)
@@ -524,7 +531,7 @@ def test_activity_explorer_pages_all_dates_and_filters_by_account(tmp_path, monk
     assert sent["total"] == 2 and len(sent["rows"]) == 1
     assert sent["first_date"] == older_day
     assert {row["date"] for row in sent["by_date"]} == {older_day, recent_day}
-    assert sent["by_account"] == [{"account_id": ctx["account_id"], "count": 2}]
+    assert sent["by_account"] == [{"account_id": ctx["account_id"], "sender_email": "", "sender_source": "", "count": 2}]
     assert store.explore_activity(ctx["user"].id, view="sent", limit=1, offset=1)["rows"][0]["email"] == first["email"]
     assert store.explore_activity(ctx["user"].id, view="sent", from_date=older_day,
                                   to_date=older_day)["total"] == 1

@@ -26,6 +26,9 @@ def _fixture_env_test_mode(monkeypatch):
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "LEADHUNTER_ENV", "test")
+    # Pipeline construction enables the optional public-contact lane through
+    # class state. Standalone source tests start in the source's default mode.
+    monkeypatch.setattr(SearchProviderSource, "_public_cursor", None)
 
 
 # ---------------------------------------------------------------------------
@@ -533,3 +536,22 @@ class TestSearchProviderSource:
         assert status.value == "empty"  # both lanes found nothing — honest
         assert companies == []
         assert "web_angle" not in meta  # no angle claim without angle results
+
+    def test_enabled_public_contact_lane_preserves_query_attribution(self, monkeypatch):
+        """Enabled pipeline mode adds two bounded queries without losing origin."""
+        self._with_capture_provider()
+        monkeypatch.setattr(SearchProviderSource, "_public_cursor", 0)
+        status, companies, meta = SearchProviderSource().discover(
+            industry="Roofing", location="Dallas Texas", limit=5,
+        )
+        public_queries = [
+            '"Roofing" "Dallas Texas" email OR contact "@"',
+            '"Roofing" "Dallas Texas" "contact us" "@"',
+        ]
+        assert status is SourceStatus.SUCCESS
+        assert _CaptureProvider.queries == ["Roofing contractor dallas TX"] + public_queries
+        assert meta["public_contact_sources"] == public_queries
+        assert len(companies) == 3
+        assert [company["_discovery_dork"] for company in companies] == [""] + public_queries
+        assert len({company["source_url"] for company in companies}) == 3
+        assert SearchProviderSource._public_cursor == 2

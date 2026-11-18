@@ -12,6 +12,7 @@ import json
 import logging
 import sqlite3
 import threading
+from collections.abc import Callable
 from typing import Any
 
 from app.lead_research.agent import AILeadResearchAgent, DEAD_DOMAIN_MARKER
@@ -488,6 +489,8 @@ class LeadResearchStore:
     def serve_shared(
         self, count: int, *, trade: str = "", location: str = "",
         user_id: str = "",
+        accept: Callable[[LeadDossier], bool] | None = None,
+        company_key: Callable[[LeadDossier], str] | None = None,
     ) -> list[LeadDossier]:
         """P7 instant serve: hand out SHARED, already-researched dossiers.
 
@@ -559,6 +562,7 @@ class LeadResearchStore:
             return cur.rowcount > 0
 
         served: list[LeadDossier] = []
+        served_companies: set[str] = set()
         for email, dossier_json in rows:
             if len(served) >= count:
                 break
@@ -569,8 +573,16 @@ class LeadResearchStore:
                 have_state = state_from_location(d.company.location or "")
                 if have_state and have_state != want_state:
                     continue
+            # Request-fit and domain dedup must run BEFORE ownership changes.
+            key = company_key(d) if company_key is not None else ''
+            if accept is not None and not accept(d):
+                continue
+            if company_key is not None and (not key or key in served_companies):
+                continue
             if not _claim(email):
                 continue  # lost the race — another user claimed it first
+            if key:
+                served_companies.add(key)
             served.append(d)
         if served:
             logger.info(

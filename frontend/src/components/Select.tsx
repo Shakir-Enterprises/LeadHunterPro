@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Search } from "lucide-react";
 
 export interface SelectOption {
@@ -39,6 +39,7 @@ export function Select({
   ariaLabel?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const listId = useId();
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0); // highlighted row while open
   const [flipUp, setFlipUp] = useState(false);
@@ -54,6 +55,16 @@ export function Select({
   }, [options, query]);
 
   const selected = options.find((o) => o.value === value);
+  const activeOptionId = open && filtered[active] && !filtered[active].disabled ? `${listId}-option-${active}` : undefined;
+
+  useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
+
+  function enabledIndex(start: number, direction: 1 | -1): number {
+    for (let i = start; i >= 0 && i < filtered.length; i += direction) {
+      if (!filtered[i].disabled) return i;
+    }
+    return -1;
+  }
 
   // Close on outside click / Esc — a dropdown that traps focus is a bug.
   useEffect(() => {
@@ -80,7 +91,7 @@ export function Select({
     if (open) {
       setQuery("");
       const i = options.findIndex((o) => o.value === value);
-      setActive(i < 0 ? 0 : i);
+      setActive(i >= 0 && !options[i].disabled ? i : options.findIndex((option) => !option.disabled));
       // Focus after the popover mounts.
       requestAnimationFrame(() => filterRef.current?.focus());
     }
@@ -102,7 +113,7 @@ export function Select({
   }, [active]);
 
   function choose(opt: SelectOption) {
-    if (opt.disabled) return;
+    if (disabled || opt.disabled) return;
     onChange(opt.value);
     setOpen(false);
     rootRef.current?.querySelector("button")?.focus();
@@ -120,8 +131,9 @@ export function Select({
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       setActive((i) => {
-        const next = e.key === "ArrowDown" ? i + 1 : i - 1;
-        return Math.max(0, Math.min(filtered.length - 1, next));
+        const direction = e.key === "ArrowDown" ? 1 : -1;
+        const next = enabledIndex(i < 0 ? (direction === 1 ? 0 : filtered.length - 1) : i + direction, direction);
+        return next < 0 ? i : next;
       });
     } else if (e.key === "Enter") {
       e.preventDefault();
@@ -129,20 +141,31 @@ export function Select({
       if (opt) choose(opt);
     } else if (e.key === "Home" || e.key === "End") {
       e.preventDefault();
-      setActive(e.key === "Home" ? 0 : filtered.length - 1);
+      setActive(enabledIndex(e.key === "Home" ? 0 : filtered.length - 1, e.key === "Home" ? 1 : -1));
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      rootRef.current?.querySelector("button")?.focus();
+    } else if (e.key === "Tab") {
+      setOpen(false);
     }
   }
 
   return (
-    <div ref={rootRef} className={`relative ${className}`} onKeyDown={onKeyDown}>
+    <div ref={rootRef} className={`relative ${className}`} onKeyDown={onKeyDown}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOpen(false); }}>
       <button
         type="button"
         disabled={disabled}
+        role={showFilter ? undefined : "combobox"}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={ariaLabel}
+        aria-label={ariaLabel || placeholder}
+        aria-controls={open ? listId : undefined}
+        aria-activedescendant={!showFilter ? activeOptionId : undefined}
         onClick={() => setOpen((v) => !v)}
-        className={`flex w-full items-center justify-between gap-2 rounded-lg border bg-white/[0.04] px-3.5 py-2.5 text-left text-[13px] outline-none transition-colors
+        className={`select-trigger flex w-full items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-left text-[13px] outline-none transition-colors
           ${selected ? "text-slate-200" : "text-slate-500"}
           ${open ? "border-indigo-500/40 ring-2 ring-indigo-500/40" : "border-white/5 hover:border-white/10"}
           disabled:opacity-50 disabled:cursor-not-allowed`}
@@ -155,7 +178,7 @@ export function Select({
 
       {open && (
         <div
-          className={`absolute left-0 right-0 z-50 min-w-full rounded-lg border border-white/10 bg-[#0d1117] shadow-2xl shadow-black/60 ${
+          className={`select-popover absolute left-0 right-0 z-50 min-w-full rounded-lg border ${
             flipUp ? "bottom-full mb-1.5" : "top-full mt-1.5"
           }`}
         >
@@ -167,22 +190,32 @@ export function Select({
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
-                  setActive(0);
+                  const nextOptions = options.filter((option) => option.label.toLowerCase().includes(e.target.value.trim().toLowerCase()));
+                  setActive(nextOptions.findIndex((option) => !option.disabled));
                 }}
                 placeholder="Filter…"
+                aria-label="Filter options"
+                role="combobox"
+                aria-expanded="true"
+                aria-autocomplete="list"
+                aria-controls={listId}
+                aria-activedescendant={activeOptionId}
                 className="w-full bg-transparent text-[12.5px] text-slate-200 placeholder:text-slate-600 outline-none"
               />
             </div>
           )}
-          <ul ref={listRef} role="listbox" className="max-h-60 overflow-y-auto py-1">
+          <ul id={listId} ref={listRef} role="listbox" aria-label={ariaLabel || placeholder} className="max-h-60 overflow-y-auto py-1">
             {filtered.map((o, i) => (
               <li
                 key={o.value}
+                id={`${listId}-option-${i}`}
                 role="option"
                 aria-selected={o.value === value}
+                aria-disabled={o.disabled || undefined}
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={() => choose(o)}
-                onMouseEnter={() => setActive(i)}
-                className={`flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-[13px] ${
+                onMouseEnter={() => { if (!o.disabled) setActive(i); }}
+                className={`select-option flex cursor-pointer items-center justify-between gap-2 px-3 py-2 text-[13px] ${
                   o.disabled ? "cursor-not-allowed text-slate-600" : "text-slate-300"
                 } ${i === active ? "bg-indigo-500/15" : ""} ${o.value === value ? "text-white" : ""}`}
               >
@@ -191,7 +224,7 @@ export function Select({
               </li>
             ))}
             {filtered.length === 0 && (
-              <li className="px-3 py-3 text-[12.5px] text-slate-500">No matches.</li>
+              <li role="presentation" className="px-3 py-3 text-[12.5px] text-slate-500">No matches.</li>
             )}
           </ul>
         </div>
@@ -221,7 +254,10 @@ export function Combobox({
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const listId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
 
   const q = value.trim();
   const suggestions = useMemo(() => {
@@ -230,6 +266,42 @@ export function Combobox({
     const pool = q ? options.filter((o) => o.includes(q)) : options;
     return pool.slice(0, 8);
   }, [options, q]);
+
+  const showSuggestions = open && (suggestions.length > 0 || Boolean(q && !options.includes(q)));
+  const activeSuggestion = active >= 0 && active < suggestions.length ? active : -1;
+  const activeOptionId = showSuggestions && activeSuggestion >= 0 ? `${listId}-option-${activeSuggestion}` : undefined;
+
+  useEffect(() => {
+    if (activeOptionId) listRef.current?.querySelector<HTMLElement>(`[id="${activeOptionId}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [activeOptionId]);
+
+  function choose(suggestion: string) {
+    onChange(suggestion);
+    setActive(-1);
+    setOpen(false);
+    rootRef.current?.querySelector("input")?.focus();
+  }
+
+  function onKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      if (!suggestions.length) return;
+      event.preventDefault();
+      setOpen(true);
+      setActive((index) => event.key === "ArrowDown" ? Math.min(suggestions.length - 1, index + 1)
+        : index <= 0 ? suggestions.length - 1 : index - 1);
+    } else if (event.key === "Enter" && showSuggestions && activeSuggestion >= 0) {
+      event.preventDefault();
+      choose(suggestions[activeSuggestion]);
+    } else if (event.key === "Escape" && open) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      setActive(-1);
+    } else if (event.key === "Tab") {
+      setOpen(false);
+      setActive(-1);
+    }
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -241,32 +313,43 @@ export function Combobox({
   }, [open]);
 
   return (
-    <div ref={rootRef} className={`relative ${className}`}>
+    <div ref={rootRef} className={`relative ${className}`}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) { setOpen(false); setActive(-1); } }}>
       <input
         value={value}
         onChange={(e) => {
           onChange(e.target.value);
           setOpen(true);
+          setActive(-1);
         }}
         onFocus={() => setOpen(true)}
+        onKeyDown={onKeyDown}
+        role="combobox"
+        aria-label={placeholder || "Choose or enter a name"}
+        aria-expanded={showSuggestions}
+        aria-autocomplete="list"
+        aria-controls={showSuggestions ? listId : undefined}
+        aria-activedescendant={activeOptionId}
         placeholder={placeholder}
         className="w-full rounded-lg border border-white/5 bg-white/[0.04] px-3.5 py-2.5 text-[13px] text-slate-300 placeholder:text-slate-500 outline-none focus:border-indigo-500/40 focus:ring-2 focus:ring-indigo-500/40"
       />
-      {open && (suggestions.length > 0 || (q && !options.includes(q))) && (
-        <ul className="absolute left-0 right-0 top-full z-50 mt-1.5 max-h-48 overflow-y-auto rounded-lg border border-white/10 bg-[#0d1117] py-1 shadow-2xl shadow-black/60">
+      {showSuggestions && (
+        <ul id={listId} ref={listRef} role="listbox" aria-label={placeholder || "Name suggestions"} className="absolute left-0 right-0 top-full z-50 mt-1.5 max-h-48 overflow-y-auto rounded-lg border border-white/10 bg-[#0d1117] py-1 shadow-2xl shadow-black/60">
           {q && !options.includes(q) && (
-            <li className="border-b border-white/10 px-3 py-2 text-[12px] text-indigo-200">
+            <li role="presentation" className="border-b border-white/10 px-3 py-2 text-[12px] text-indigo-200">
               Use exact name “{q}” — press Save/Apply below
             </li>
           )}
-          {suggestions.map((s) => (
+          {suggestions.map((s, index) => (
             <li
               key={s}
-              onClick={() => {
-                onChange(s);
-                setOpen(false);
-              }}
-              className="cursor-pointer truncate px-3 py-2 text-[13px] text-slate-300 hover:bg-indigo-500/15"
+              id={`${listId}-option-${index}`}
+              role="option"
+              aria-selected={activeSuggestion === index}
+              onMouseDown={(event) => event.preventDefault()}
+              onMouseEnter={() => setActive(index)}
+              onClick={() => choose(s)}
+              className={`cursor-pointer truncate px-3 py-2 text-[13px] text-slate-300 hover:bg-indigo-500/15 ${activeSuggestion === index ? "bg-indigo-500/15" : ""}`}
             >
               {s}
             </li>

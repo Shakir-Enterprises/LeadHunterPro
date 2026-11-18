@@ -18,6 +18,8 @@ The user's Phase D contract:
 
 from __future__ import annotations
 
+from tests.fixtures.query_fit_support import sourced_company
+
 import time
 
 from app.discovery.sources.status import SourceStatus
@@ -55,7 +57,7 @@ def _discovery_returns(*batches):
     """Fake run_discovery returning each batch once, then empty (drained)."""
     calls = {"n": 0}
 
-    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         i = calls["n"]
         calls["n"] += 1
         if i >= len(batches):
@@ -79,7 +81,7 @@ def _ok_agent(monkeypatch, *, delay: float = 0.0):
             calls.append((email, domain))
             return LeadDossier(
                 email=email, domain=domain,
-                company=CompanyProfile(name="Acme", industry="general contractor",
+                company=sourced_company(name="Acme", industry="general contractor",
                                        location="Texas"),
                 person=PersonFindings(name="Jane", role="Owner", bound=True,
                                       role_relevance=True),
@@ -104,15 +106,15 @@ def test_streaming_reaches_target_and_drains_leftover(monkeypatch, tmp_path):
     _discover, d_calls = _discovery_returns(records)
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _discover)
 
-    query = ResearchQuery(trade="gc", location="Texas", target_emails=3)
+    query = ResearchQuery(trade="gc", location="Texas", target_emails=1)
     outcome = run_full(query, store=store, pending_store=pending)
 
     # Leftover beyond the target is DRAINED, not dropped: all 12 researched.
     assert len(outcome["results"]) == 12
     working = [e for e in outcome["results"] if e.get("working")]
-    assert len(working) == 12
+    assert len(working) == 1  # twelve contacts belong to one qualified company domain
     # Any working lead counted toward the target.
-    assert outcome["working_leads"] == 12
+    assert outcome["working_leads"] == 1
     assert outcome["shortfall"] == 0
     # Every lead researched exactly once AND persisted to the dossiers store.
     assert {e["email"] for e in outcome["results"]} == {f"a{i}@x.com" for i in range(12)}
@@ -194,13 +196,13 @@ def test_streaming_error_marks_attempt_and_cooldown(monkeypatch, tmp_path):
     class _Agent:
         def research(self, email, domain, *a, **k):
             calls["n"] += 1
-            if email in {"a0@x.com", "a1@x.com"}:
+            if email in {"a0@company0.com", "a1@company1.com"}:
                 raise RuntimeError("LLM unavailable")
             from app.lead_research.models import (CompanyProfile, LeadDossier,
                                                   PersonFindings)
             return LeadDossier(
                 email=email, domain=domain,
-                company=CompanyProfile(name="Acme", industry="general contractor",
+                company=sourced_company(name="Acme", industry="general contractor",
                                        location="Texas"),
                 person=PersonFindings(name="Jane", role="Owner", bound=True,
                                       role_relevance=True),
@@ -208,7 +210,7 @@ def test_streaming_error_marks_attempt_and_cooldown(monkeypatch, tmp_path):
             )
 
     monkeypatch.setattr("app.lead_research.agent.AILeadResearchAgent", _Agent)
-    records = [_record(f"C{i}", f"a{i}@x.com", "x.com") for i in range(6)]
+    records = [_record(f"C{i}", f"a{i}@company{i}.com", f"company{i}.com") for i in range(6)]
     _discover, _ = _discovery_returns(records)
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _discover)
 
@@ -218,15 +220,15 @@ def test_streaming_error_marks_attempt_and_cooldown(monkeypatch, tmp_path):
     # The 4 healthy leads are researched AND visible; the 2 failed are not.
     assert outcome["working_leads"] == 4
     assert {e["email"] for e in outcome["results"] if e.get("working")} == {
-        f"a{i}@x.com" for i in range(2, 6)
+        f"a{i}@company{i}.com" for i in range(2, 6)
     }
     errors = [e for e in outcome["results"] if e.get("error")]
-    assert {e["email"] for e in errors} == {"a0@x.com", "a1@x.com"}
+    assert {e["email"] for e in errors} == {"a0@company0.com", "a1@company1.com"}
     # Failed rows stay in pending but are excluded by the cooldown (retry later).
-    assert pending.cooling_emails(86400) >= {"a0@x.com", "a1@x.com"}
+    assert pending.cooling_emails(86400) >= {"a0@company0.com", "a1@company1.com"}
     # With cooldown active, a normal take won't re-serve the failed rows.
     served = pending.take(100, location="Texas", cooldown_seconds=86400)
-    assert {l["email"] for l in served} < {"a0@x.com", "a1@x.com"}
+    assert {l["email"] for l in served} < {"a0@company0.com", "a1@company1.com"}
 
 
 def test_streaming_plateau_stops_honestly(monkeypatch, tmp_path):
@@ -254,7 +256,7 @@ def test_streaming_plateau_stops_honestly(monkeypatch, tmp_path):
 
     monkeypatch.setattr("app.lead_research.agent.AILeadResearchAgent", _SkipAgent)
 
-    def _endless(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _endless(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         calls["n"] += 1
         # Genuinely NEW domain every pass — Fix A can't filter it, so the only
         # thing that stops the run is the research-side plateau guard.
@@ -313,7 +315,7 @@ def test_streaming_plateau_expands_surface_before_stopping(monkeypatch, tmp_path
 
     monkeypatch.setattr("app.lead_research.agent.AILeadResearchAgent", _SkipAgent)
 
-    def _endless(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _endless(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         calls["n"] += 1
         calls["locations"].append(location)
         return SourceStatus.SUCCESS, [
@@ -373,7 +375,7 @@ def test_streaming_stops_producing_once_demand_met(monkeypatch, tmp_path):
     does not keep discovering just because a source still has records."""
     db, store, pending = _stores(tmp_path)
     _ok_agent(monkeypatch)
-    records = [_record(f"C{i}", f"a{i}@x.com", "x.com") for i in range(8)]
+    records = [_record(f"C{i}", f"a{i}@company{i}.com", f"company{i}.com") for i in range(8)]
     _discover, d_calls = _discovery_returns(records)
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _discover)
 

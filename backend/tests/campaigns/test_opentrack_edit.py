@@ -361,6 +361,7 @@ def test_put_edits_pitch_pending_sends_use_new_text(tmp_path, monkeypatch):
     assert body["subject"] == "New {{company_name}} pitch"
     assert body["body"] == "Hi {{first_name}}, the NEW script."
 
+    ctx["sched"]._clock.advance(20)  # minimum campaign pacing still applies after edits
     ctx["sched"].run_once()  # b@x.com out with the EDITED pitch
     assert len(sent) == 2
     assert "New Acme Corp pitch" in sent[1]["subject"]

@@ -1,73 +1,43 @@
-# LeadHunter Pro — Post-Deploy Verification Checklist
+# Post-deployment verification
 
-Run these on the VPS in order after `deploy/FILE_MANIFEST.md` finishes. One
-step at a time; only fix what proves broken (§CLAUDE.md Manual Verification).
+Use this checklist after following [the deployment runbook](README.md). Record the check time, release source and asset hashes, service state and results. Use current observations; previous release counters are historical.
 
-## Step 1 — Backend process is alive
-
-```bash
-sudo systemctl status leadhunter --no-pager
-```
-**PASS:** `active (running)`, no restart-loop in the last 30s.
-
-## Step 2 — API answers
+## Service and local API health
 
 ```bash
-curl -s http://127.0.0.1:8000/
+sudo systemctl status leadhunter leadhunter-phone-facts --no-pager
+curl --fail http://127.0.0.1:8000/api/v1/health
+sudo journalctl -u leadhunter -n 50 --no-pager
+sudo nginx -t
 ```
-**PASS:** JSON with `"message": "LeadHunter Pro API is running"`.
 
-## Step 3 — Job endpoints work end-to-end
+Both required services should be active, the health endpoint should return HTTP 200, and the current startup should have no restart loop or new traceback. If the verified Ollama tunnel is part of the deployment, check its service separately. Log output can contain private operational details; keep it outside the repository.
+
+## HTTPS, frontend and anonymous access
+
+Replace `YOUR_DOMAIN` with the deployed hostname. Curl must validate the TLS certificate.
 
 ```bash
-curl -s http://127.0.0.1:8000/api/v1/jobs | head -c 200
-curl -s -X POST http://127.0.0.1:8000/api/v1/jobs \
-  -H "Content-Type: application/json" \
-  -d '{"trade":"general contractor","location":"Houston TX","target_emails":5}'
+curl --fail https://YOUR_DOMAIN/ -o /tmp/leadhunter-index.html
+curl -s -o /dev/null -w '%{http_code}\n' https://YOUR_DOMAIN/api/v1/leads/jobs
+curl -s -o /dev/null -w '%{http_code}\n' https://YOUR_DOMAIN/api/v1/jobs
+curl -s -o /dev/null -w '%{http_code}\n' https://YOUR_DOMAIN/.env
 ```
-**PASS:** first returns a JSON array (possibly `[]`); second returns a `job_id`
-with `state: "queued"` or `"running"`.
 
-## Step 4 — Logs stream (jam-proof path)
+The homepage should serve the release's HTML. Both anonymous job-list requests should return 401, and the dotfile request should return 404. Verify every referenced frontend asset against the build manifest and confirm the main SPA routes load. Keep old hashed assets available while existing clients may still reference them.
 
-```bash
-sudo journalctl -u leadhunter -n 20 --no-pager
-```
-**PASS:** `setup_logging` boot lines + research/discovery INFO lines. Also confirm
-`tail -5 /opt/leadhunter/backend/output/backend.log` grows (the rotating file
-sink that never depends on a console).
+## Authenticated read-only checks
 
-## Step 5 — Frontend over nginx
+Open the HTTPS site and sign in with the administrator's configured credentials. A fresh host requires its unique bootstrap password before first start. Existing administrator passwords are preserved; there is no fixed default password.
 
-```bash
-curl -s http://YOUR_IP/ | head -20     # → <!doctype html> … index.html
-curl -s -o /dev/null -w "%{http_code}" http://YOUR_IP/api/v1/leads/jobs   # → 401 (auth wall = healthy)
-```
-**PASS:** SPA HTML served; the proxied API answers 401 WITHOUT a token (the
-auth wall working) — not 404/502 (proxy broken).
+Check the owned research history, saved companies, contacts, phone views, campaign details, activity and account settings using existing records. Check desktop and mobile layout and the browser console. Confirm unauthorized accounts cannot read another user's records. Do not put session cookies, tokens or real record exports in Git or screenshots intended for publication.
 
-## Step 6 — Real research smoke (honest data, small target)
+Compare protected database ledgers, existing job results and delivery holds with the pre-release snapshot. Sender history must retain its recorded identity: an unavailable historical sender must not become a different current account. A successful read does not verify a new research run or an actual business send.
 
-1. Open `http://YOUR_IP/` → you land on **Login**. Log in as `admin4269` /
-   `223344`, then change the password (Login → Forgot password).
-2. Research screen: run `general contractor` · `Houston TX` · target **5**.
-3. Watch History: `queued → running`, progress events stream, then `completed`
-   (or an honest shortfall with a reason — never a fake full-delivery).
-4. Open a result's detail: dossier has company + person + recommendation.
+## Recovery and consequential operations
 
-**PASS:** a real completed run with ≥1 working lead (or an honest
-shortfall_reason — both are truthful).
+Provision and verify dedicated recovery transport before offering password reset. Recovery requires an expiring, single-use emailed proof; a username alone cannot authorize a password change. Verify the form and invalid-link refusal without changing a production password.
 
-## Optional — HTTPS
+New research, connected-provider calls, reset-email delivery, production password changes, business sends and changes to delivery holds require their own authorized test scope. They are not routine post-deployment checks. Never install or download an AI model as part of this checklist.
 
-```bash
-sudo apt install -y certbot python3-certbot-nginx
-sudo certbot --nginx -d YOUR_DOMAIN
-```
-**PASS:** `https://YOUR_DOMAIN` loads with a valid cert; mixed-content errors
-are gone in the browser console.
-
----
-
-If any step FAILs: read `sudo journalctl -u leadhunter -n 50` / backend.log,
-fix the specific proven cause, re-run that ONE step. Do not skip ahead.
+If a check fails, preserve the evidence, identify the specific cause and use the reviewed rollback procedure when needed. Report which checks passed and which remain unverified.

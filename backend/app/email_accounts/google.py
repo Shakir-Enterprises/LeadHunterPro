@@ -260,6 +260,16 @@ def send_gmail(access_token: str, *, to: str, subject: str, body: str,
         )
         msg.add_alternative(html_body, subtype="html")
     raw = _b64url(msg.as_bytes())
+    # DRY_RUN guard: do NOT send if DRY_RUN is enabled
+    if settings.DRY_RUN:
+        logger.info("[DRY_RUN] Would send Gmail to %s: %s", to, subject)
+        # Return a mock response that looks like Gmail's response
+        return {
+            "id": "mock_dry_run_" + str(uuid.uuid4())[:8],
+            "threadId": "mock_thread_" + str(uuid.uuid4())[:8],
+            "labelIds": ["SENT"]
+        }
+
     resp = requests.post(
         GMAIL_SEND_URL,
         headers={"Authorization": f"Bearer {access_token}"},

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from app.lead_research.models import AIEvidence, CompanyProfile, IntentAssessment, LeadDossier, PersonFindings, TimingAssessment
 from app.lead_research.scoring import (
     LeadScorer,
@@ -11,6 +13,20 @@ from app.lead_research.scoring import (
     regate_verdict,
     rescore_dossier,
 )
+
+
+@pytest.fixture
+def configured_identity_exclusions(monkeypatch):
+    """These cases exercise additional configured client boundaries."""
+    from app import company_profile
+    default = company_profile.load_profile(None)
+    profile = company_profile.load_profile({
+        "excluded_vernaculars": [*default.excluded_vernaculars, "marine", "heavy civil", "infrastructure"],
+        "non_client_terms": [*default.non_client_terms, "program-management"],
+    })
+    monkeypatch.setattr(company_profile, "_PROFILE", profile)
+    monkeypatch.setattr(company_profile, "_PROFILE_LOADED", True)
+    return profile
 
 
 def _company(**kw):
@@ -472,7 +488,7 @@ def test_regate_name_materials_supplier_hard_skips():
     assert regate_recommendation(d) == "skip"
 
 
-def test_regate_domain_off_vertical_hard_skips():
+def test_regate_domain_off_vertical_hard_skips(configured_identity_exclusions):
     """Email domain is a legit identity string: a marine / utility domain that
     the AI left with a vague industry is caught here."""
     d = _dossier(name="NASSCO East", domain="utlmarinebuilders.com",
@@ -480,7 +496,7 @@ def test_regate_domain_off_vertical_hard_skips():
     assert regate_recommendation(d) == "skip"
 
 
-def test_regate_fact_non_client_hard_skips():
+def test_regate_fact_non_client_hard_skips(configured_identity_exclusions):
     """When the AI-stored industry says 'General Contractor' but the headline
     fact names a non-client class, the fact-term check hard-skips (ABGI)."""
     d = _dossier(name="ABGI", industry="General Contractor", role="Owner",
@@ -490,7 +506,7 @@ def test_regate_fact_non_client_hard_skips():
     assert regate_recommendation(d) == "skip"
 
 
-def test_regate_marine_industry_hard_skips():
+def test_regate_marine_industry_hard_skips(configured_identity_exclusions):
     """New config terms: an industry that names marine/heavy-civil/infrastructure
     construction is off the building-trades vertical (SYB, Dutra, Power Eng)."""
     for ind in (

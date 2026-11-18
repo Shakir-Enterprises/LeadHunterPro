@@ -129,6 +129,9 @@ TRADE_COVERAGE: dict[str, dict[str, str]] = {
 #: (a CA search reports what covers it), but the harvester excludes their
 #: pairs from fetch selection — it can never stock them itself.
 BROWSER_SYNCED_SOURCES = frozenset({"cslb_portal"})
+# 2026-11-11: Iowa's current 18,355-row official export removed the phone
+# column entirely. Keep historical pool rows, stop promising a live feed.
+UNAVAILABLE_PHONE_SOURCES = frozenset({IA_SOURCE_ID})
 
 # Daily scout imports with no trustworthy trade field. These sources may
 # cover state-only searches, but never a trade-filtered demand pair.
@@ -221,7 +224,7 @@ def fetchable_trade_coverage() -> dict[str, dict[str, str]]:
     """
     return {
         slug: {st: src for st, src in states.items()
-               if src not in BROWSER_SYNCED_SOURCES}
+               if src not in BROWSER_SYNCED_SOURCES and src not in UNAVAILABLE_PHONE_SOURCES}
         for slug, states in effective_trade_coverage().items()
     }
 
@@ -232,11 +235,23 @@ def covered_sources(slug: str, state: str = "") -> list[str]:
     ``state=''`` (any) returns every source covering the trade. An empty
     list is an honest "no phone source covers this yet", never a fake fetch.
     """
+    from app.source_scout.official_sync import source_coverage
     coverage = effective_trade_coverage().get(slug, {})
-    if state:
-        src = coverage.get(state.upper())
-        return [src] if src else []
-    return sorted(coverage.values())
+    sources = {src for st, src in coverage.items()
+               if (not state or st == state.upper()) and src not in UNAVAILABLE_PHONE_SOURCES}
+    # Preserve every promoted source, including second/third sources in
+    # states already served by a hand connector. Collection has independent
+    # cursors; the legacy single-primary grid remains API-compatible.
+    store = _scout_store()
+    if store is not None:
+        try:
+            for sid, payload in store.servable_promoted("phone").items():
+                if slug in payload.get("trade_values", {}) and (
+                        not state or payload.get("state", "").upper() == state.upper()):
+                    sources.add(sid)
+        except Exception as exc:
+            logger.warning("plural source coverage read failed: %s", exc)
+    return sorted((sources | set(source_coverage(slug, state))) - UNAVAILABLE_PHONE_SOURCES)
 
 
 def state_sources(state: str) -> list[str]:
@@ -244,14 +259,23 @@ def state_sources(state: str) -> list[str]:
     trade-less search: the user picks state + quantity only, so coverage
     means "some license board stocks this state" — any trade)."""
     st = (state or "").strip().upper()
+    from app.source_scout.official_sync import source_coverage
     if not st:
-        return sorted({src for m in effective_trade_coverage().values()
-                       for src in m.values()} | set(STATE_ONLY_SOURCES.values()))
+        return sorted(({src for m in effective_trade_coverage().values()
+                       for src in m.values()} | set(STATE_ONLY_SOURCES.values())
+                      | set(source_coverage())) - UNAVAILABLE_PHONE_SOURCES)
     sources = {src for m in effective_trade_coverage().values()
                for s, src in m.items() if s == st}
     if st in STATE_ONLY_SOURCES:
         sources.add(STATE_ONLY_SOURCES[st])
-    return sorted(sources)
+    store = _scout_store()
+    if store is not None:
+        try:
+            sources.update(sid for sid, payload in store.servable_promoted("phone").items()
+                           if payload.get("state", "").upper() == st)
+        except Exception as exc:
+            logger.warning("state source coverage read failed: %s", exc)
+    return sorted((sources | set(source_coverage(state=st))) - UNAVAILABLE_PHONE_SOURCES)
 
 
 def _soql_quote(value: str) -> str:

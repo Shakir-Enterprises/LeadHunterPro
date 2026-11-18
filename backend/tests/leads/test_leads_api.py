@@ -158,7 +158,7 @@ def test_recover_orphans_marks_dead_inflight_jobs(tmp_path):
 
 
 def test_create_job_and_poll_progress(tmp_path, monkeypatch):
-    def fake(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None):
+    def fake(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None, prior_results=None):
         emit("discovery", 1, 1, "pass 1", data={"pass": 1, "new_leads": 1, "total_leads": 1})
         emit("research", 1, 1, "lead 1", email="a@x.com",
              data={"email": "a@x.com", "score": 8.0, "recommendation": "contact_now"})
@@ -175,7 +175,7 @@ def test_create_job_and_poll_progress(tmp_path, monkeypatch):
 
     done = _wait_state(client, job["id"], "completed")
     assert done["state"] == "completed"
-    assert len(done["events"]) == 2
+    assert [event["phase"] for event in done["events"]] == ["coverage", "discovery", "research"]
     assert len(done["results"]) == 1
     assert done["results"][0]["recommendation"] == "contact_now"
 
@@ -185,9 +185,18 @@ def test_job_completed_surfaces_honest_outcome(tmp_path, monkeypatch):
     run_full's outcome now stamps the job + appends an honest terminal event —
     a 4/500 run never reads as a clean "Completed" again (§6). Run as ADMIN:
     500-target runs are admin-sized (users are capped at 150)."""
-    def fake(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None):
+    def fake(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None, prior_results=None):
+        results = [
+            {"email": f"lead{i}@company{i}.com", "recommendation": "contact_now" if i < 4 else "skip",
+             "working": i < 4,
+             "query_fit": {"version": 1, "trade": "general contractor", "location": "texas",
+                           "eligible": i < 4, "company_domain": f"company{i}.com", "contact_ready": i < 4}}
+            for i in range(17)
+        ]
+        for index, result in enumerate(results, 1):
+            emit("research", index, 17, "researched fixture contact", email=result["email"], data=result)
         return {"working_leads": 4, "leads_found": 17, "shortfall": 496,
-                "shortfall_reason": "discovery_exhausted"}
+                "shortfall_reason": "discovery_exhausted", "results": results}
 
     client = _setup(tmp_path, monkeypatch, run_full=fake, admin=True)
     r = client.post("/api/v1/leads/jobs", json={
@@ -275,7 +284,7 @@ def test_create_job_carries_search_name_and_folder(tmp_path, monkeypatch):
     pipeline can auto-file leads of THIS run — the Phase C "mix ni hogi" hook."""
     seen = {}
 
-    def fake(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None):
+    def fake(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None, prior_results=None):
         seen["query"] = query
         return {}
 
@@ -308,7 +317,7 @@ def test_get_job_404(tmp_path, monkeypatch):
 
 
 def test_cancel_job(tmp_path, monkeypatch):
-    def blocking(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None):
+    def blocking(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None, prior_results=None):
         while not (cancel and cancel()):
             time.sleep(0.005)
         return {}
@@ -323,7 +332,7 @@ def test_cancel_job(tmp_path, monkeypatch):
     assert done["state"] == "cancelled"
 
 
-def _pause_blocking(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None):
+def _pause_blocking(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None, prior_results=None):
     if emit:
         emit("discovery", 1, 1, "pass 1", data={"pass": 1, "new_leads": 1, "total_leads": 1})
     # Hold until pause is requested (deterministic control point).
@@ -441,7 +450,7 @@ def test_list_leads_skip_filter_reveals_junk_in_discovery_order(tmp_path, monkey
 def test_leads_carry_source_run_and_filter(tmp_path, monkeypatch):
     """Each lead names the query run that produced it, and can be filtered by
     it — a fresh search's leads are separated from older runs (no more mix)."""
-    def fake(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None):
+    def fake(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None, prior_results=None):
         # Mirror the real pipeline: persist under the job's user_id so the owner
         # (this test's non-admin user) can see the leads under strict isolation.
         store.save(_dossier("a@x.com", "x.com"), user_id=user_id)

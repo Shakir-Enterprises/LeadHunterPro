@@ -19,12 +19,14 @@ import logging
 import os
 import sqlite3
 import threading
+from dataclasses import dataclass
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from app.leads.models import Job, JobEvent, JobState
 from app.leads.pipeline import ResearchQuery, run_full
+from app.leads.query_fit import COVERAGE_VERSION, count_query_coverage, researched_contact_count, query_fit_domain_count
 
 logger = logging.getLogger(__name__)
 
@@ -50,31 +52,54 @@ def _elapsed_now(created_at: str) -> float:
 
 
 def _honest_counts(job: "Job") -> tuple[int, int]:
-    """Recompute found/working from the results a job ACTUALLY accumulated.
+    """Count retained feed rows and unique source-confirmed request coverage.
 
-    The pipeline's ``run_full`` returns its delivery counts only on a CLEAN
-    finish. On any interrupt — server restart, dead worker, or an exception
-    inside the run — those counts are never returned, so ``recover_orphans`` /
-    ``sweep_dead_workers`` used to mark the job failed with ``leads_found=0`` /
-    ``working_leads=0`` even though ``job.results`` (appended per-research
-    event by :meth:`JobManager._append_event`) held the real researched leads
-    (§6: a 16-working-lead run read as a dishonest "failed, 0 found").
-
-    This derives the same numbers from what actually landed: leads_found is the
-    full result list; working_leads is the count whose ``recommendation`` is
-    ``contact_now`` (the pipeline's definition of "working", pipeline.py —
-    results are only appended for researched dossiers).
-
-    Returns ``(leads_found, working_leads)``.
+    Versioned runs use the exact same eligible-domain markers as the pipeline,
+    including interrupted/resumed jobs. Unversioned historical jobs retain the
+    legacy contact-now count; it is not retroactive geographic coverage proof.
     """
     results = job.results or []
     leads_found = len(results)
-    working_leads = sum(
-        1
-        for r in results
-        if isinstance(r, dict) and (r.get("recommendation") or "") == "contact_now"
-    )
+    if ((job.query or {}).get('coverage_version') == COVERAGE_VERSION or any(
+            getattr(e, 'phase', '') == 'coverage'
+            and (getattr(e, 'data', {}) or {}).get('coverage_version') == COVERAGE_VERSION
+            for e in (job.events or [])) or any(
+            isinstance(r, dict) and isinstance(r.get('query_fit'), dict) for r in results)):
+        working_leads = count_query_coverage(results, trade=job.query.get('trade', ''),
+                                            location=job.query.get('location', ''))
+    else:
+        # Historical jobs retain their legacy count; it is not query-fit proof.
+        working_leads = sum(1 for r in results if isinstance(r, dict)
+                            and r.get('recommendation') == 'contact_now')
     return leads_found, working_leads
+
+
+def _terminal_counts(job: Job, outcome: dict) -> tuple[int, int, int]:
+    """A clean discovery-only return counts raw addresses, not dossier events."""
+    found, working = _honest_counts(job)
+    raw = bool((job.query or {}).get('discover_only'))
+    if raw:
+        found = max(0, int(outcome.get('leads_found') or 0))
+        working = 0
+    achieved = found if raw else working
+    return found, working, max(0, int((job.query or {}).get('target_emails') or 0) - achieved)
+
+
+@dataclass
+class JobListRecord:
+    """Summary only: deliberately has no histories and cannot be saved as Job."""
+    id: str
+    query: dict[str, Any]
+    state: JobState
+    error: str
+    created_at: str
+    updated_at: str
+    elapsed_s: float
+    working_leads: int
+    leads_found: int
+    shortfall: int
+    shortfall_reason: str
+    user_id: str
 
 
 class JobStore:
@@ -209,6 +234,72 @@ class JobStore:
             shortfall_reason=d.get("shortfall_reason", "") or "",
             user_id=d.get("user_id", "") or "",
         )
+
+    def list_summaries(self, user_id: str | None = None,
+                       include_legacy: bool = False) -> list[JobListRecord]:
+        """Read persisted summary scalars without returning historical JSON.
+
+        The coverage-start event is durable even when query_json predates the
+        new run. SQL derives only its version; stored counts are never rebuilt
+        from absent histories. Legacy working counts remain legacy counts.
+        """
+        where = ""
+        params: list[Any] = [COVERAGE_VERSION, COVERAGE_VERSION]
+        if user_id and include_legacy:
+            where = " WHERE (user_id = ? OR user_id = '')"
+            params.append(user_id)
+        elif user_id:
+            where = " WHERE user_id = ?"
+            params.append(user_id)
+        sql = """
+            SELECT id, query_json, state, error, created_at, updated_at,
+                   elapsed_s, working_leads, leads_found, shortfall,
+                   shortfall_reason, user_id,
+                   (CASE WHEN json_valid(query_json)
+                         THEN json_extract(query_json, '$.coverage_version') = ? ELSE 0 END
+                    OR EXISTS (
+                        SELECT 1 FROM json_each(
+                            CASE WHEN json_valid(events_json) THEN
+                                CASE WHEN json_type(events_json) = 'array' THEN events_json ELSE '[]' END
+                                ELSE '[]' END
+                        ) AS event
+                        WHERE CASE WHEN event.type = 'object' THEN
+                            json_extract(event.value, '$.phase') = 'coverage'
+                            AND json_extract(event.value, '$.data.coverage_version') = ?
+                            ELSE 0 END
+                    ) OR EXISTS (
+                        SELECT 1 FROM json_each(
+                            CASE WHEN json_valid(results_json) THEN
+                                CASE WHEN json_type(results_json) = 'array' THEN results_json ELSE '[]' END
+                                ELSE '[]' END
+                        ) AS result
+                        WHERE CASE WHEN result.type = 'object' THEN
+                            json_type(result.value, '$.query_fit') = 'object' ELSE 0 END
+                    )) AS current_coverage
+            FROM jobs
+        """ + where + " ORDER BY created_at DESC"
+        conn = self._connect()
+        try:
+            cur = conn.execute(sql, params)
+            cols = [d[0] for d in cur.description]
+            records = []
+            for row in cur:
+                d = dict(zip(cols, row, strict=True))
+                query = json.loads(d['query_json'])
+                if d.pop('current_coverage'):
+                    query = dict(query or {})
+                    query['coverage_version'] = COVERAGE_VERSION
+                d.pop('query_json')
+                d['query'] = query
+                d['state'] = JobState(d['state'])
+                for key in ('working_leads', 'leads_found', 'shortfall'):
+                    d[key] = int(d[key] or 0)
+                d['shortfall_reason'] = d['shortfall_reason'] or ''
+                d['user_id'] = d['user_id'] or ''
+                records.append(JobListRecord(**d))
+            return records
+        finally:
+            conn.close()
 
     def list_all(self, user_id: str | None = None,
                  include_legacy: bool = False) -> list[Job]:
@@ -360,6 +451,7 @@ class JobManager:
             # (§6 honest accounting): results accumulated per-research by
             # _append_event are the truth, not the zeros left by an interrupt.
             job.leads_found, job.working_leads = _honest_counts(job)
+            job.shortfall = max(0, int((job.query or {}).get('target_emails') or 0) - job.working_leads)
             job.elapsed_s = _elapsed_now(job.created_at)
             job.updated_at = _now()
             self._store.save(job)
@@ -505,6 +597,7 @@ class JobManager:
                 # whatever it already researched; keep the real counts, the
                 # DB's stale zeros are NOT the truth.
                 job.leads_found, job.working_leads = _honest_counts(job)
+                job.shortfall = max(0, int((job.query or {}).get('target_emails') or 0) - job.working_leads)
                 job.elapsed_s += _elapsed_now(job.updated_at)
                 job.updated_at = _now()
                 self._store.save(job)
@@ -523,6 +616,11 @@ class JobManager:
                   include_legacy: bool = False) -> list[Job]:
         self.sweep_dead_workers()
         return self._store.list_all(user_id=user_id, include_legacy=include_legacy)
+
+    def list_job_summaries(self, user_id: str | None = None,
+                           include_legacy: bool = False) -> list[JobListRecord]:
+        self.sweep_dead_workers()
+        return self._store.list_summaries(user_id=user_id, include_legacy=include_legacy)
 
     # -- worker ----
 
@@ -548,6 +646,15 @@ class JobManager:
         with self._lock:
             job = self._store.get(job_id)
             job.state = JobState.running
+            job.query['coverage_version'] = COVERAGE_VERSION
+            # query_json is immutable in existing ledgers; events persist this marker.
+            job.events.append(JobEvent(phase='coverage', step=0, total=query.target_emails,
+                message=('Target counts discovered email addresses; research is disabled' if query.discover_only
+                         else 'Target counts contact-ready company domains with verified market fit'),
+                data={'coverage_version': COVERAGE_VERSION, 'coverage_unit': 'raw_email' if query.discover_only else 'company_domain'}, ts=_now()))
+            prior_results = list(job.results or [])
+            job.leads_found, job.working_leads = _honest_counts(job)
+            job.shortfall = max(0, int((job.query or {}).get('target_emails') or 0) - job.working_leads)
             job.updated_at = _now()
             self._store.save(job)
 
@@ -589,11 +696,15 @@ class JobManager:
             outcome = run_full(
                 query, emit=emit, cancel=cancel, paused=paused, store=lead_store,
                 user_id=job.user_id, email_classifier=classifier,
+                prior_results=prior_results,
             ) or {}
             with self._lock:
                 job = self._store.get(job_id)
                 cancelled = self._cancel_flags.get(job_id)
                 if cancelled:
+                    job.leads_found, job.working_leads, job.shortfall = _terminal_counts(job, outcome)
+                    target = int((job.query or {}).get('target_emails') or 0)
+                    job.shortfall_reason = outcome.get('shortfall_reason') or 'cancelled'
                     job.state = JobState.cancelled
                     logger.info("Job %s cancelled", job_id)
                 else:
@@ -604,10 +715,7 @@ class JobManager:
                     # H1: persist the run's real delivery from run_full's return
                     # (which was silently discarded before — a 4/500 run read as
                     # a clean "Completed"). Additive, honest telemetry (§6).
-                    job.working_leads = int(outcome.get("working_leads") or 0)
-                    job.leads_found = int(outcome.get("leads_found")
-                                          or len(job.results))
-                    job.shortfall = int(outcome.get("shortfall") or 0)
+                    job.leads_found, job.working_leads, job.shortfall = _terminal_counts(job, outcome)
                     job.shortfall_reason = (
                         outcome.get("shortfall_reason") or ""
                     )
@@ -632,6 +740,9 @@ class JobManager:
                                 f"working · {job.shortfall_reason}",
                         data={"working_leads": job.working_leads,
                               "leads_found": job.leads_found,
+                              "researched_contacts": researched_contact_count(job.results or []),
+                              "coverage_unit": "raw_email" if query.discover_only else "company_domain",
+                              "query_coverage_count": query_fit_domain_count(job.results or [], trade=query.trade, location=query.location),
                               "shortfall": job.shortfall,
                               "shortfall_reason": job.shortfall_reason},
                         ts=_now(),
@@ -654,6 +765,7 @@ class JobManager:
                 # delivered every lead it had already researched; the failed
                 # state must show the real partial delivery, not zeros.
                 job.leads_found, job.working_leads = _honest_counts(job)
+                job.shortfall = max(0, int((job.query or {}).get('target_emails') or 0) - job.working_leads)
                 job.elapsed_s += (datetime.now(timezone.utc) - t0).total_seconds()
                 job.updated_at = _now()
                 self._store.save(job)
@@ -676,6 +788,8 @@ class JobManager:
             # discovery pass summaries -> pass_log.
             if event.phase == "research" and event.data:
                 job.results.append(event.data)
+                job.leads_found, job.working_leads = _honest_counts(job)
+                job.shortfall = max(0, int((job.query or {}).get('target_emails') or 0) - job.working_leads)
             elif event.phase == "discovery" and event.data and "pass" in event.data:
                 job.pass_log.append(event.data)
             job.updated_at = _now()

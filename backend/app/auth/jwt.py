@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import secrets
 
 import jwt
 
@@ -11,7 +12,7 @@ from app.core.config import settings
 
 def create_access_token(
     user_id: str, is_admin: bool = False, username: str = "", name: str = "",
-    category: str = "both",
+    category: str = "both", credential_epoch: int = 0, expires_hours: int | None = None,
 ) -> str:
     """Create a JWT access token for the given user.
 
@@ -21,7 +22,7 @@ def create_access_token(
     without an extra round-trip.
     """
     expire = datetime.now(timezone.utc) + timedelta(
-        hours=settings.AUTH_TOKEN_EXPIRE_HOURS
+        hours=min(settings.AUTH_TOKEN_EXPIRE_HOURS, expires_hours) if expires_hours is not None else settings.AUTH_TOKEN_EXPIRE_HOURS
     )
     payload = {
         "sub": user_id,
@@ -33,6 +34,8 @@ def create_access_token(
         "category": category if category in ("emails", "phones", "both") else "both",
         "exp": expire,
         "iat": datetime.now(timezone.utc),
+        "sv": credential_epoch,
+        "jti": secrets.token_urlsafe(24),
     }
     return jwt.encode(payload, settings.AUTH_SECRET_KEY, algorithm="HS256")
 
@@ -41,7 +44,8 @@ def decode_access_token(token: str) -> dict | None:
     """Decode and validate a JWT token. Returns payload or None on failure."""
     try:
         payload = jwt.decode(
-            token, settings.AUTH_SECRET_KEY, algorithms=["HS256"]
+            token, settings.AUTH_SECRET_KEY, algorithms=["HS256"],
+            options={"require": ["exp", "iat", "sub"]},
         )
         return payload
     except (jwt.ExpiredSignatureError, jwt.InvalidTokenError):

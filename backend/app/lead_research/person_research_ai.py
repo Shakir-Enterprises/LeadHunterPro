@@ -95,30 +95,32 @@ def _handle_tokens(handle: str) -> set[str]:
 
 
 def _linkedin_matches_name(linkedin_url: str, name: str) -> bool:
-    """True only when the LinkedIn handle plausibly BELONGS to ``name``.
+    """Require surname plus given name or its explicit initial in a profile slug.
 
-    The user's exact complaint (nsarro@unitedcr.com): the pipeline stored a
-    LinkedIn profile found on the company's search results WITHOUT verifying it
-    was the same person — Nick Sarro ended up credited with Michael Hammond's
-    profile. A misleading link is worse than none, so a handle is accepted only
-    when it shares at least two alpha tokens with the person's name, OR shares
-    the surname (last name token), OR embeds a name token (a 'janedoe' handle
-    for Jane Doe). Everything else is rejected — honest empty over wrong.
+    A surname alone cannot distinguish two people. This is only a URL filter;
+    confirmed person attribution still requires the captured source evidence.
     """
+    from urllib.parse import unquote, urlsplit
+
     person_parts = [t for t in re.split(r"[^A-Za-z]+", (name or "").strip().lower()) if t]
-    surname = next((p for p in reversed(person_parts) if len(p) >= 3), "")
-    nt = {p for p in person_parts if len(p) >= 3}
-    if not nt:
-        return False  # no name to verify against -> cannot claim a profile
-    handle = linkedin_url.rsplit("/", 1)[-1]
-    ht = _handle_tokens(handle)
-    shared = nt & ht
-    if len(shared) >= 2:
+    if len(person_parts) < 2:
+        return False
+    value = (linkedin_url or "").strip()
+    parsed = urlsplit(value if "://" in value else "https://" + value)
+    host = (parsed.hostname or "").lower()
+    if not (host == "linkedin.com" or host.endswith(".linkedin.com")):
+        return False
+    match = re.fullmatch(r"/in/([^/]+)/?", parsed.path)
+    if not match:
+        return False
+    tokens = {t for t in re.split(r"[-_.]+", unquote(match.group(1)).lower())
+              if re.fullmatch(r"[a-z]+", t)}
+    given, surname = person_parts[0], person_parts[-1]
+    if surname in tokens and (given in tokens or given[0] in tokens):
         return True
-    if surname and surname in ht:
-        return True
-    # 'janedoe' style slug embeds a name token without a separator.
-    return any(t in handle.lower() for t in nt)
+    combined = {given + surname, surname + given, "".join(person_parts),
+                given[0] + surname, surname + given[0]}
+    return bool(tokens & combined)
 
 
 def _find_linkedin(name: str, *url_collections: list[str]) -> str:
@@ -162,20 +164,13 @@ def _dict_to_evidence(d: dict[str, Any]) -> AIEvidence:
         source_type=d.get("source_type", ""),
         confidence=d.get("confidence", "unverified"),
         source_note=d.get("source_note", ""),
+        source_quote=d.get("source_quote", ""),
     )
 
 
 def _format_search_results(results: list[dict[str, str]], max_results: int = 8) -> str:
-    """Format search results for prompt injection."""
-    if not results:
-        return "(no search results available)"
-    lines = []
-    for r in results[:max_results]:
-        title = r.get("title", "")
-        url = r.get("url", "")
-        snippet = r.get("snippet", "")
-        lines.append(f"- [{title}]({url}): {snippet}")
-    return "\n".join(lines)
+    from app.lead_research.grounding import format_search_sources
+    return format_search_sources(results, max_results)
 
 
 def _name_from_email_search(email: str, results: list[dict[str, str]]) -> PersonFindings | None:
@@ -204,7 +199,10 @@ def _name_from_email_search(email: str, results: list[dict[str, str]]) -> Person
         title = (result.get("title") or "")
         if not url or address not in (title + " " + snippet).lower():
             continue
+        from app.lead_research.grounding import name_email_associated
         for candidate in names.findall(title + " " + snippet):
+            if not name_email_associated(candidate, address, title + " " + snippet):
+                continue
             if matcher.level(local, candidate) in {
                 LocalPartMatchLevel.exact,
                 LocalPartMatchLevel.first_last,
@@ -215,6 +213,13 @@ def _name_from_email_search(email: str, results: list[dict[str, str]]) -> Person
         return None
     name_key, url = next(iter(matches.items()))
     name = " ".join(part.capitalize() for part in name_key.split())
+    from app.lead_research.grounding import supporting_quote
+    source_text = next((r.get("title", "") + " " + r.get("snippet", "") for r in results
+                        if r.get("url", "").strip() == url and email.lower() in
+                        (r.get("title", "") + " " + r.get("snippet", "")).lower()), "")
+    quote = supporting_quote(f"{name} uses the email {email}", source_text)
+    if not quote:
+        return None
     return PersonFindings(
         name=name,
         bound=True,
@@ -224,6 +229,8 @@ def _name_from_email_search(email: str, results: list[dict[str, str]]) -> Person
             source_type="indexed_document",
             confidence="verified",
             source_note="Name and exact email appear together in indexed result",
+            source_quote=quote,
+            verification_method="source_text",
         )],
     )
 
@@ -236,6 +243,10 @@ def _format_company_facts(facts: list[Any], max_facts: int = 15) -> str:
     """
     lines = []
     for f in facts:
+        confidence = f.get("confidence", "") if isinstance(f, dict) else getattr(f, "confidence", "")
+        method = f.get("verification_method", "") if isinstance(f, dict) else getattr(f, "verification_method", "")
+        if confidence != "verified" or method != "source_text":
+            continue
         if isinstance(f, dict):
             claim, url = f.get("claim", ""), f.get("source_url", "")
         else:
@@ -250,7 +261,7 @@ def _format_company_facts(facts: list[Any], max_facts: int = 15) -> str:
     return "\n".join(lines)
 
 
-def _truncate_html(html: str, max_chars: int = 8000) -> str:
+def _truncate_html(html: str, max_chars: int = 2500) -> str:
     """Rough truncation of HTML content — strip tags for prompt."""
     import re
     cleaned = re.sub(r"<(script|style)[^>]*>.*?</\1>", "", html, flags=re.DOTALL | re.IGNORECASE)
@@ -294,8 +305,8 @@ class PersonResearcherAI:
 
     def _get_ai_ask(self) -> AIAskFn:
         if self._ai_ask is None:
-            from app.ai.gateway import AIGateway
-            self._ai_ask = AIGateway().ask
+            from app.ai.structured import JSONAsk
+            self._ai_ask = JSONAsk()
         return self._ai_ask
 
     def _get_search(self) -> SearchFn:
@@ -315,18 +326,8 @@ class PersonResearcherAI:
     def _get_fetch_page(self) -> FetchPageFn:
         if self._fetch_page is not None:
             return self._fetch_page
-        try:
-            import httpx
-
-            def _fetch(url: str) -> Any:
-                resp = httpx.get(url, timeout=15, follow_redirects=True, headers={
-                    "User-Agent": "LeadHunterPro/1.0 (research bot)"
-                })
-                return type("PageFetch", (), {"ok": resp.is_success, "html": resp.text})()
-
-            return _fetch
-        except Exception:
-            return lambda url: type("FailFetch", (), {"ok": False, "html": ""})()
+        from app.lead_research.public_fetch import fetch_public_page
+        return fetch_public_page
 
     def _get_linkedin_extract(self) -> Callable[[str], str]:
         """Extract-callable for the LinkedIn lane (Tavily ``/extract`` via the
@@ -438,6 +439,8 @@ class PersonResearcherAI:
 
         fetch_fn = self._get_fetch_page()
         site_content = self._gather_site(fetch_fn, refined_domain)
+        from app.lead_research.contact_capture import remember_pages
+        remember_pages(site_content)
 
         prompt = person_research_prompt(
             email=email,
@@ -450,7 +453,8 @@ class PersonResearcherAI:
 
         ai_fn = self._get_ai_ask()
         try:
-            raw = ai_fn(prompt)
+            from app.lead_research.research_json import research_response
+            raw = research_response(ai_fn, prompt, "person")
         except Exception as exc:
             logger.error("AI call failed for %s: %s", email, exc)
             return PersonFindings(
@@ -484,6 +488,28 @@ class PersonResearcherAI:
         # presented as verified. Applied BEFORE the bound override below so a
         # binding resting only on a bare-root source cannot survive.
         evidence = guard_evidence_location(evidence)
+        from app.lead_research.grounding import ground_evidence, identity_supported, source_blocks
+        sources = source_blocks(site_content)
+        for url, snippet in source_blocks(_format_search_results(search_results)).items():
+            sources.setdefault(url, snippet)
+        for fact in company_facts or []:
+            if not isinstance(fact, AIEvidence):
+                fact = AIEvidence.from_dict(fact)
+            if fact.confidence == "verified" and fact.verification_method == "source_text" and fact.source_quote:
+                sources.setdefault(fact.source_url, fact.source_quote)
+        evidence = ground_evidence(evidence, sources)
+        verified_sources = {item.source_url: item.source_quote for item in evidence if item.confidence == "verified"}
+        if name and not identity_supported(name, verified_sources):
+            name, role, role_relevance, bound = "", "", False, False
+        if role and not identity_supported(role, verified_sources):
+            role, role_relevance = "", False
+        # A roster name is a candidate; only an exact email association proves ownership.
+        from app.lead_research.grounding import name_email_associated
+        if bound and not any(
+            item.confidence == "verified" and name_email_associated(name, email, item.source_quote)
+            for item in evidence
+        ):
+            bound = False
 
         # Deterministic role override (founder rule): the role KEYWORD LIST is
         # the final authority on role_relevance, never the AI's judgment. The
@@ -526,7 +552,7 @@ class PersonResearcherAI:
         linkedin = _find_linkedin(
             name,
             [r.get("url", "") for r in search_results],
-            [e.source_url for e in evidence],
+            [e.source_url for e in evidence if e.confidence == "verified"],
         )
 
         # Fallback: AI may have found a LinkedIn URL in its analysis — use it
@@ -536,7 +562,8 @@ class PersonResearcherAI:
             ai_linkedin = (data.get("linkedin") or "").strip()
             if ai_linkedin:
                 ai_match = _LINKEDIN_RE.search(ai_linkedin)
-                if ai_match and _linkedin_matches_name(ai_match.group(0), name):
+                observed_urls = [r.get("url", "").rstrip("/") for r in search_results] + list(sources)
+                if ai_match and ai_match.group(0).rstrip("/") in observed_urls and _linkedin_matches_name(ai_match.group(0), name):
                     linkedin = ai_match.group(0)
                     logger.info("LinkedIn from AI response for %s: %s", email, linkedin)
 
@@ -574,7 +601,7 @@ class PersonResearcherAI:
         or extraction is unavailable — the lane is additive and never fabricates
         detail the pipeline could not actually read (CLAUDE.md §12).
         """
-        li_block = linkedin_block(linkedin, self._get_linkedin_extract(), max_chars=4000)
+        li_block = linkedin_block(linkedin, self._get_linkedin_extract(), max_chars=3000)
         if not li_block:
             return evidence
         prompt = linkedin_profile_prompt(
@@ -584,7 +611,8 @@ class PersonResearcherAI:
         )
         ai_fn = self._get_ai_ask()
         try:
-            raw = ai_fn(prompt)
+            from app.lead_research.research_json import research_response
+            raw = research_response(ai_fn, prompt, "facts")
         except Exception as exc:
             logger.warning("LinkedIn profile AI pass failed for %s: %s", email, exc)
             return evidence
@@ -594,6 +622,8 @@ class PersonResearcherAI:
         added = guard_evidence_location(
             [_dict_to_evidence(f) for f in data.get("facts", []) if isinstance(f, dict)]
         )
+        from app.lead_research.grounding import ground_evidence, source_blocks
+        added = ground_evidence(added, source_blocks(li_block))
         # Deterministic relevance filter (zero credits): a profile lane that
         # reports connection/follower counts, education, certs, memberships or
         # languages is noise, not business signal. The prompt above also stops
@@ -749,7 +779,9 @@ class PersonResearcherAI:
             try:
                 page = fetch_fn(url)
                 if getattr(page, "ok", False):
-                    return labeled_page_block(url, getattr(page, "html", ""), max_chars=4000)
+                    final_url = getattr(page, "url", "")
+                    final_url = final_url.strip() if isinstance(final_url, str) else ""
+                    return labeled_page_block(final_url or url, getattr(page, "html", ""), max_chars=3000, requested_url=url)
             except Exception:
                 pass
             return ""

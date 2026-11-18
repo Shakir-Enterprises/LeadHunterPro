@@ -13,6 +13,11 @@ Two halves:
 
 from __future__ import annotations
 
+from tests.fixtures.research_source_support import (
+    ACME_BUSINESS, ACME_NEED, ACME_RFP, JANE, SOFTWARE,
+    acme_fetch, software_fetch, source_fact, no_person,
+)
+
 from app.company_profile import get_profile
 from app.lead_research.agent import AILeadResearchAgent
 from app.lead_research.company_research import CompanyResearcher
@@ -231,7 +236,7 @@ def _build_agent(store, *, company_response, person_spy=None):
     company = CompanyResearcher(
         ai_ask=make_fake_ai(company_response),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=software_fetch() if company_response.get("company_name") == "Acme Software" else acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     # Deep lane is deterministic here (no growth signals) — keeps the full-run
@@ -239,16 +244,16 @@ def _build_agent(store, *, company_response, person_spy=None):
     company.research_deep = lambda domain, company_name, **kw: []
 
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({
             "person_name": "Jane Doe",
             "person_role": "Project Manager",
             "role_relevance": True,
             "bound": True,
-            "evidence": [{"claim": "Team page", "source_url": "https://acme.com/team", "source_type": "website", "confidence": "verified"}],
+            "evidence": [source_fact(JANE, 'https://acme.com/team', source_type='website', source_note='')],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     if person_spy is not None:
         def _spy(**kwargs):
@@ -258,9 +263,9 @@ def _build_agent(store, *, company_response, person_spy=None):
 
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({
         "needs_estimation": "yes", "signal": "Active bids", "reason": "Regularly bids",
-        "evidence": [{"claim": "Bid activity", "source_url": "https://acme.com/bids", "source_type": "website", "confidence": "verified"}],
+        "evidence": [source_fact(ACME_NEED, "https://acme.com/about")],
         "timing_window": "now", "timing_reason": "Q1 season",
-        "timing_events": [{"claim": "RFP open", "source_url": "", "source_type": "inferred", "confidence": "unverified"}],
+        "timing_events": [source_fact(ACME_RFP, "https://acme.com/about")],
     }))
     scorer = LeadScorer(ai_ask=make_fake_ai({
         "fit": "Strong fit — active GC", "potential_score": 7.5,
@@ -277,16 +282,16 @@ def _build_agent(store, *, company_response, person_spy=None):
 def _gc_response(**extra):
     """A clean General-Contractor Stage-1 response.
 
-    GC is used deliberately: the deterministic backstop PASSES it (the
-    happy-path pipeline test reaches contact_now on GC), so any skip here can
-    only come from the AI verdict or the learned signal — isolating each path.
+    The independent fictional source pages establish a contractor and
+    explicit estimation need, so the kept and learned-skip paths have grounded
+    company identity, contact ownership, and buying-intent evidence.
     """
     resp = {
         "company_name": "Acme Construction",
         "industry": "General Contractor",
         "location": "Dallas, TX",
         "website": "https://acme.com",
-        "facts": [{"claim": "GC", "source_url": "https://acme.com/about", "source_type": "about_page", "confidence": "verified"}],
+        "facts": [source_fact(ACME_BUSINESS, "https://acme.com/about"), source_fact(ACME_NEED, "https://acme.com/about"), source_fact(ACME_RFP, "https://acme.com/about")],
     }
     resp.update(extra)
     return resp
@@ -301,15 +306,17 @@ def test_gc_passes_deterministic_backstop():
 
 
 def test_ai_verdict_no_skips_pipeline_and_records(tmp_path):
-    """The Stage-1 AI verdict is_our_client == "no" stops the pipeline before
-    person research and records the industry + source as a non-lead."""
+    """A source-backed software seller stops the pipeline before person
+    research and records the industry + source as a non-lead."""
     store = FitLearningStore(str(tmp_path / "f.db"))
     person_calls = {"n": 0}
     agent = _build_agent(
         store,
         company_response=_gc_response(
+            company_name="Acme Software", industry="Software",
+            facts=[source_fact(SOFTWARE, "https://acme.com/about")],
             is_our_client="no",
-            client_reason="They self-estimate in-house; not a buyer.",
+            client_reason="Sells estimating software.",
         ),
         person_spy=person_calls,
     )
@@ -320,10 +327,10 @@ def test_ai_verdict_no_skips_pipeline_and_records(tmp_path):
 
     assert dossier.recommendation == "skip"
     assert "not our client" in dossier.fit.lower()
-    assert "self-estimate" in dossier.fit.lower()  # the AI's grounded reason is surfaced
+    assert "software" in dossier.fit.lower()  # source-backed reason is surfaced
     assert person_calls["n"] == 0  # person/deep/intent/scoring never started
     # Outcome recorded for both learning namespaces (kept=0 → a non-lead).
-    assert store.get(KIND_INDUSTRY, "general contractor") == _row(1, 0)
+    assert store.get(KIND_INDUSTRY, "software") == _row(1, 0)
     assert store.get(KIND_SOURCE, "plancenter.example") == _row(1, 0)
 
 
@@ -349,7 +356,7 @@ def test_learned_industry_short_circuits_before_person(tmp_path):
     assert store.should_skip_industry("General Contractor") is True
 
     person_calls = {"n": 0}
-    # No is_our_client key → verdict "" → the AI path is NOT what skips here.
+    # The sourced contractor is kept; only its learned history skips here.
     agent = _build_agent(store, company_response=_gc_response(), person_spy=person_calls)
     dossier = agent.research("jane@acme.com", "acme.com")
 
@@ -367,22 +374,22 @@ def test_learning_disabled_never_skips_on_learned_signal(tmp_path):
     company = CompanyResearcher(
         ai_ask=make_fake_ai(_gc_response()),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     company.research_deep = lambda domain, company_name, **kw: []
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({
             "person_name": "Jane Doe", "person_role": "Project Manager",
             "role_relevance": True, "bound": True,
-            "evidence": [{"claim": "Team", "source_url": "https://acme.com/team", "source_type": "website", "confidence": "verified"}],
+            "evidence": [source_fact(JANE, 'https://acme.com/team', source_type='website', source_note='')],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({
-        "needs_estimation": "yes", "signal": "", "reason": "", "evidence": [],
+        "needs_estimation": "yes", "signal": "", "reason": "", "evidence": [source_fact(ACME_NEED, "https://acme.com/about")],
         "timing_window": "now", "timing_reason": "", "timing_events": [],
     }))
     scorer = LeadScorer(ai_ask=make_fake_ai({

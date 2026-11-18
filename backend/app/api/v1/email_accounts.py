@@ -3,7 +3,7 @@
 The flow (no Gmail password is ever seen, let alone stored):
 
     Settings -> Connect Gmail
-      -> GET /email-accounts/google/authorize?token=<jwt>   (302 to Google)
+      -> GET /email-accounts/google/authorize              (302 to Google)
       -> Google consent page (the user picks the Gmail + approves)
       -> GET /email-accounts/google/callback?code&state      (302 back to /settings)
 
@@ -11,10 +11,9 @@ The callback verifies the signed state (CSRF + which user), exchanges the
 code for tokens, and stores them ENCRYPTED — refresh tokens only ever exist
 ciphered at rest and are never returned by any endpoint.
 
-Why authorize takes ``?token=``: the browser NAVIGATES to Google and back —
-there is no ``Authorization`` header on a top-level navigation, so the JWT
-rides in the query string for this one hop and the state carries the user
-identity for the return hop.
+The authorization hop uses the secure browser session cookie. API callers
+may supply a Bearer header; credentials never belong in the URL. The signed
+state carries user identity through the return hop.
 """
 
 from __future__ import annotations
@@ -24,14 +23,13 @@ import smtplib
 import time
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
 
 from app.auth.activity import get_activity
-from app.auth.dependencies import _user_store
+from app.auth.dependencies import _user_store, get_current_user
 from app.auth.vertical_access import is_phone_only, require_email_access
-from app.auth.jwt import decode_access_token
 from app.auth.models import User
 from app.core.config import settings
 from app.email_accounts import google, smtp
@@ -70,11 +68,11 @@ def google_status() -> dict[str, bool]:
 
 
 @router.get("/google/authorize")
-def google_authorize(token: str = Query(default="")) -> RedirectResponse:
+def google_authorize(request: Request, account_user: User = Depends(get_current_user)) -> RedirectResponse:
     """Start the Google consent flow — 302 to Google's authorization page.
 
-    The JWT arrives as ``?token=`` (top-level browser navigation has no auth
-    header). A signed ``state`` carries the user through the round-trip.
+    Cookie or Bearer authentication uses the same active-account, credential
+    epoch and session revocation checks as the rest of the API.
     """
     if not _configured():
         raise HTTPException(
@@ -82,15 +80,14 @@ def google_authorize(token: str = Query(default="")) -> RedirectResponse:
             detail="Gmail OAuth is not configured — set GOOGLE_CLIENT_ID and "
                    "GOOGLE_CLIENT_SECRET (see docs/email_oauth_setup.md).",
         )
-    payload = decode_access_token(token) if token else None
-    user_id = (payload or {}).get("sub") or ""
-    if not user_id:
-        raise HTTPException(status_code=401, detail="invalid or expired token")
-    account_user = _user_store().get_by_id(user_id)
-    if account_user is None or is_phone_only(account_user):
+    if not getattr(request.state, "auth_payload", None) or account_user.username == "shared":
+        raise HTTPException(status_code=401, detail="Sign in before connecting Gmail")
+    if is_phone_only(account_user):
         raise HTTPException(status_code=403, detail="This account has Phones access only")
-    return RedirectResponse(google.authorize_url(google.make_state(user_id)),
-                            status_code=302)
+    response = RedirectResponse(google.authorize_url(google.make_state(account_user.id)), status_code=302)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @router.get("/google/callback")
@@ -175,6 +172,10 @@ def disconnect(account_id: int, user: User = Depends(require_email_access)) -> d
     creds = store.get_credentials(account_id, user.id)
     if creds is None:
         raise HTTPException(status_code=404, detail="no such account")
+    from app.campaigns.store import get_campaign_store
+    get_campaign_store().preserve_sender_metadata(
+        user.id, account_id, email=creds["email"],
+        name=creds.get("display_name", ""), provider=creds["provider"])
     if not store.delete(account_id, user.id):
         raise HTTPException(status_code=404, detail="no such account")
     get_activity().record(user.id, user.username, "email_account",

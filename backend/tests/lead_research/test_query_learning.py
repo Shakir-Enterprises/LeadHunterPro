@@ -8,6 +8,11 @@ never spends a provider credit on it.
 
 from __future__ import annotations
 
+from tests.fixtures.research_source_support import (
+    ACME_BUSINESS, ACME_NEED, ACME_BID, JANE_ESTIMATOR, source_fact,
+    no_person,
+)
+
 import json
 
 from app.lead_research.agent import AILeadResearchAgent
@@ -180,35 +185,32 @@ def _build_agent(store):
         "location": "Dallas, TX",
         "website": "https://example.com",
         "facts": [
-            {"claim": "Estimating services needed", "source_url": "https://example.com/about",
-             "source_type": "website", "confidence": "verified"},
+            source_fact(ACME_NEED, 'https://example.com/about', source_type='website', source_note=''),
         ],
     }
     company = CompanyResearcher(
         ai_ask=make_fake_ai(company_ai),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=make_fake_fetch({"https://example.com": "<html>Acme Construction</html>", "https://example.com/about": "<html>" + ACME_BUSINESS + " " + ACME_NEED + " " + ACME_BID + " " + JANE_ESTIMATOR + "</html>"}),
         refine_domain=make_fake_refine("example.com"),
     )
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({
             "person_name": "Jane Doe",
             "person_role": "Estimator",
             "role_relevance": True,
             "bound": True,
-            "evidence": [{"claim": "Estimator at Acme", "source_url": "https://example.com/about",
-                          "source_type": "website", "confidence": "verified"}],
+            "evidence": [source_fact(JANE_ESTIMATOR, 'https://example.com/about', source_type='website', source_note='')],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=make_fake_fetch({"https://example.com": "<html>Acme Construction</html>", "https://example.com/about": "<html>" + ACME_BUSINESS + " " + ACME_NEED + " " + ACME_BID + " " + JANE_ESTIMATOR + "</html>"}),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({
         "needs_estimation": "yes",
         "signal": "Active bids",
         "reason": "Regularly bids",
-        "evidence": [{"claim": "Bid activity", "source_url": "https://example.com/about",
-                      "source_type": "website", "confidence": "verified"}],
+        "evidence": [source_fact(ACME_BID, 'https://example.com/about', source_type='website', source_note='')],
         "timing_window": "now",
         "timing_reason": "Q1 season",
         "timing_events": [{"claim": "RFP open", "source_url": "", "source_type": "inferred", "confidence": "unverified"}],
@@ -276,9 +278,22 @@ def test_confirmed_bucket_building_trade_is_on_vertical():
     assert confirmed_bucket(company="Acme Construction LLC", domain="acme.com") == BUCKET_ON_VERTICAL
 
 
-def test_confirmed_bucket_marine_is_other_when_excluded():
+def _configure_marine_exclusions(monkeypatch):
+    from app import company_profile
+
+    defaults = company_profile.load_profile(None)
+    profile = company_profile.load_profile({
+        "company_name": "Fixture Building Estimators",
+        "excluded_vernaculars": [*defaults.excluded_vernaculars, "marine", "heavy civil"],
+    })
+    monkeypatch.setattr(company_profile, "_PROFILE", profile)
+    monkeypatch.setattr(company_profile, "_PROFILE_LOADED", True)
+
+
+def test_confirmed_bucket_marine_is_other_when_excluded(monkeypatch):
     """The configured profile treats marine/heavy-civil as OFF-vertical (it is
     in ``excluded_vernaculars``), so P-C's exclusion rule wins → ``other``."""
+    _configure_marine_exclusions(monkeypatch)
     assert confirmed_bucket(company="Acme Marine Dredging", domain="acme-dredge.com") == BUCKET_OTHER
 
 
@@ -296,11 +311,12 @@ def test_confirmed_bucket_non_client_is_other():
     assert confirmed_bucket(company="Jacobs Consulting Group", domain="jacobs.com") == BUCKET_OTHER
 
 
-def test_confirmed_bucket_ignores_ai_industry_label():
+def test_confirmed_bucket_ignores_ai_industry_label(monkeypatch):
     """P-C — the bucket comes from company text, NOT the AI-written industry.
     Even if the AI mislabels this marine firm "GC", the marine text keeps it
     OUT of on_vertical (it is excluded) — the mislabel never contaminates the
     GC segment's yield."""
+    _configure_marine_exclusions(monkeypatch)
     assert confirmed_bucket(company="Gulf Marine Contractors", domain="gulfmarine.com") == BUCKET_OTHER
 
 

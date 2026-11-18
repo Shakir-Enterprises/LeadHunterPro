@@ -1,8 +1,10 @@
-import { FormEvent, useState } from "react";
+import { AuthLayout, PasswordField } from "../components/AuthLayout";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { LockKeyhole, LogIn } from "lucide-react";
+import { ArrowLeft, LockKeyhole } from "lucide-react";
 import { useAuth } from "../contexts/AuthContext";
 import { Spinner } from "../components/StatusChip";
+import { ApiError } from "../api/client";
 
 /**
  * AdminGate — the secret /admin4269 password door.
@@ -18,67 +20,41 @@ export default function AdminGate() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  const active = useRef(true);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (busy) return;
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
     setError("");
     try {
       // The secret URL names the account; the visitor only supplies the
-      // password. A correct password = the real admin JWT session.
+      // password. The server verifies administrator access and sets the session cookie.
       await login("admin4269", password);
-      navigate("/admin", { replace: true });
-    } catch {
-      setError("Wrong password. This site is in open mode — you can continue as a normal user below.");
+      if (active.current) { setPassword(""); navigate("/admin", { replace: true }); }
+    } catch (failure) {
+      if (active.current) setError(failure instanceof ApiError && failure.status === 401
+        ? "Unable to sign in with those credentials."
+        : failure instanceof ApiError && failure.status === 429
+          ? `Too many attempts. ${failure.retryAfter ? `Wait ${failure.retryAfter} seconds before trying again.` : "Please wait before trying again."}`
+          : "Unable to sign in. Check your connection and try again.");
     } finally {
-      setBusy(false);
+      pending.current = false;
+      if (active.current) setBusy(false);
     }
   }
 
   return (
-    <div className="h-screen w-full flex items-center justify-center bg-[#0B0E14] px-6">
-      <div className="w-full max-w-sm">
-        <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-6 shadow-2xl shadow-black/40">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-500/15 flex items-center justify-center shrink-0">
-              <LockKeyhole className="w-[18px] h-[18px] text-indigo-400" strokeWidth={1.9} />
-            </div>
-            <div>
-              <h1 className="text-[17px] font-semibold text-white">Admin access</h1>
-              <p className="text-[12px] text-slate-500">Restricted area — password required.</p>
-            </div>
-          </div>
-
-          <form onSubmit={submit} className="mt-5 space-y-3">
-            <input
-              type="password"
-              required
-              autoFocus
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Admin password"
-              className="w-full rounded-lg border border-white/5 bg-white/[0.04] px-3.5 py-2.5 text-[13px] text-slate-200 placeholder:text-slate-600 outline-none focus:border-indigo-500/40 focus:ring-2 focus:ring-indigo-500/40"
-            />
-            {error && (
-              <p className="text-[12.5px] text-rose-300 bg-rose-500/10 rounded-lg px-3 py-2">{error}</p>
-            )}
-            <button
-              type="submit"
-              disabled={busy}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-[13.5px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-            >
-              {busy ? <Spinner /> : <LogIn className="w-4 h-4" />} Unlock admin panel
-            </button>
-          </form>
-        </div>
-
-        <p className="mt-4 text-center">
-          <Link to="/" className="text-[12.5px] text-slate-500 hover:text-slate-300 hover:underline">
-            ← Continue as normal user
-          </Link>
-        </p>
-      </div>
-    </div>
+    <AuthLayout title="Administrator access" description="Sign in to manage your team, workspace data and account access.">
+      <form onSubmit={submit} className="account-form" aria-busy={busy}>
+        <PasswordField id="admin-password" autoFocus label="Administrator password" value={password} onChange={setPassword} autoComplete="current-password" disabled={busy} describedBy={error ? "admin-signin-error" : undefined} />
+        {error && <p id="admin-signin-error" className="account-alert" role="alert">{error}</p>}
+        <button type="submit" disabled={busy} className="account-submit">{busy ? <Spinner /> : <LockKeyhole size={17} aria-hidden="true" />}{busy ? "Signing in…" : "Open admin workspace"}</button>
+        <Link to="/" className="account-back"><ArrowLeft size={15} aria-hidden="true" />Continue to the workspace</Link>
+      </form>
+    </AuthLayout>
   );
 }

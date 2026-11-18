@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import ipaddress
+import logging
 import re
 import smtplib
 import socket
@@ -11,6 +12,10 @@ import ssl
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import format_datetime, make_msgid
+
+from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 def validate_host(host: str) -> str:
@@ -66,6 +71,11 @@ def verify_connection(*, host: str, port: int, security: str,
 def send_smtp(*, host: str, port: int, security: str, username: str,
               password: str, from_email: str, to: str, subject: str,
               body: str, tracking_url: str = "") -> None:
+    # DRY_RUN guard: do NOT send if DRY_RUN is enabled
+    if settings.DRY_RUN:
+        logger.info("[DRY_RUN] Would send SMTP to %s: %s", to, subject)
+        return
+
     msg = EmailMessage()
     msg["From"] = from_email
     msg["To"] = to

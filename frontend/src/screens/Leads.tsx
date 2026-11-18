@@ -1,62 +1,47 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useLocation, useSearchParams } from "react-router-dom";
-import { Check, ChevronDown, Download, CheckSquare, Flame, Gauge, Inbox, Layers, Pencil, Square, Sprout, Tag, Trash2, UserCheck, X } from "lucide-react";
+import { Link, useNavigate, useLocation, useNavigationType, useSearchParams } from "react-router-dom";
+import { ArrowDown, Check, ChevronDown, Download, CheckSquare, Flame, FolderOpen, Gauge, Inbox, Layers, Pencil, RefreshCw, Search, Settings2, Square, Sprout, Tag, Trash2, UserCheck, X } from "lucide-react";
 import { api } from "../api/client";
 import { PageHeader } from "../components/PageHeader";
 import { Combobox, Select } from "../components/Select";
 import { Spinner } from "../components/StatusChip";
 import ManageMenu from "../components/ManageMenu";
 import DeleteReasonDialog, { type DeleteReason } from "../components/DeleteReasonDialog";
+import { DialogSurface } from "../components/DialogSurface";
 import type { EvidenceFact } from "../types";
 import { CRM_STAGES } from "../types";
 import { crmStageBadge, crmStageLabel, recommendationBadge, recommendationLabel, scoreColor } from "../lib/format";
+import { combineCsvExports, exportEmailBatches, organizeSelection } from "../lib/companyActions";
+import { clearCompanyRefinements, isCompanyScoreValid } from "../lib/companyFilters";
+import { leadListScrollTarget, rememberLeadListScroll, type ScrollLocation } from "../lib/workspaceScroll";
+import "../styles/directory.css";
 
 // Working-only (CLAUDE.md §1 honest leads): skip/junk dossiers are NOT leads —
 // the user asked "frontend pr sirf working emails hi show ho". The backend
 // already hides skip by default; removing the option here makes that airtight.
 type RecFilter = "" | "contact_now" | "nurture";
 type BoundFilter = "" | "true" | "false";
+type RowDensity = "comfortable" | "compact";
+const ROW_DENSITY_KEY = "leadhunter-company-row-density";
 
-// Scroll + visited persistence.
-//
-// <main> is the app's scroller (App.tsx pins the shell to h-screen). We still
-// check the document element as a fallback: reading the max and writing to both
-// is correct whichever one actually scrolls, and writing to a non-scrolling
-// element is a harmless no-op. That keeps restoration working if a screen ever
-// introduces its own scroll container.
-//
-// History: while the shell used `min-h-screen` (a MINIMUM), it grew with its
-// content, <main> never got a bounded height, its overflow-y-auto did nothing,
-// and the WINDOW scrolled — so `main.scrollTop` read 0 forever and every restore
-// attempt silently did nothing.
+// The pinned workspace's main element is the actual scroll container.
 function scrollEls(): HTMLElement[] {
-  const els: HTMLElement[] = [];
-  const main = document.querySelector("main");
-  if (main) els.push(main as HTMLElement);
-  const doc = (document.scrollingElement as HTMLElement) || document.documentElement;
-  if (doc && doc !== main) els.push(doc);
-  return els;
+  const main = document.getElementById("workspace-content");
+  return main ? [main] : [];
 }
 
 function currentScrollTop(): number {
   return scrollEls().reduce((max, el) => Math.max(max, el.scrollTop), 0);
 }
 
-// Kept in a module-level variable (not consumed on read): this is an SPA — the
-// /leads -> /leads/:email round trip unmounts Leads but never reloads the page.
-// It is also StrictMode-safe (dev mounts/unmounts/remounts): a consume-then-
-// restore let the throwaway first mount eat the value and left the real one at
-// the top. Re-applying the same offset is idempotent.
-let savedScrollTop = 0;
-
 const VISITED_KEY = "leads-visited";
 // The row the user opened LAST — a distinct "you were here" accent, so coming
 // back answers "kis email par click kiya tha" at a glance.
 const LAST_OPENED_KEY = "leads-last-opened";
 
-function saveLeadsScroll() {
-  savedScrollTop = currentScrollTop();
+function saveLeadsScroll(location: ScrollLocation) {
+  rememberLeadListScroll(location, currentScrollTop());
 }
 
 function loadVisited(): Set<string> {
@@ -79,7 +64,16 @@ function loadLastOpened(): string {
 export default function Leads() {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
+  const navigationType = useNavigationType();
   const navigate = useNavigate();
+  const [rowDensity, setRowDensity] = useState<RowDensity>(() => {
+    try { return localStorage.getItem(ROW_DENSITY_KEY) === "compact" ? "compact" : "comfortable"; }
+    catch { return "comfortable"; }
+  });
+  function changeRowDensity(next: RowDensity) {
+    setRowDensity(next);
+    try { localStorage.setItem(ROW_DENSITY_KEY, next); } catch { /* Preferences still work when storage is unavailable. */ }
+  }
 
   // The URL is the source of truth for filters (so Dashboard stat cards can
   // deep-link straight into a filtered view). Mutators rewrite the URL.
@@ -90,7 +84,11 @@ export default function Leads() {
       : params.get("bound") === "false"
         ? "false"
         : "";
-  const minScore = params.get("min_score") ?? "";
+  const scoreValue = params.get("min_score") ?? "";
+  const minScore = isCompanyScoreValid(scoreValue) ? scoreValue : "";
+  const [scoreDraft, setScoreDraft] = useState(scoreValue);
+  useEffect(() => { setScoreDraft(scoreValue); }, [scoreValue]);
+  const scoreInvalid = !isCompanyScoreValid(scoreDraft);
   const src = (params.get("source") ?? "").trim();
   const importId = (params.get("import_id") ?? "").trim();
   const q = (params.get("q") ?? "").trim().toLowerCase();
@@ -116,6 +114,8 @@ export default function Leads() {
     setParams(p, { replace: true });
   }
   function setMinScore(v: string) {
+    setScoreDraft(v);
+    if (!isCompanyScoreValid(v)) return;
     const p = new URLSearchParams(params);
     if (v) p.set("min_score", v);
     else p.delete("min_score");
@@ -227,6 +227,7 @@ export default function Leads() {
   );
   const [campaignFocus, setCampaignFocus] = useState(0);
   const usageFilter = {
+    import_id: importId || undefined,
     recommendation: rec || undefined,
     bound: bound === "" ? undefined : bound === "true",
     min_score: minScore === "" ? undefined : Number(minScore),
@@ -295,13 +296,12 @@ export default function Leads() {
 
   // Any list-level filter on? Drives the "In this view" card's active state —
   // it is the one-click "reset everything" escape hatch.
-  const anyFilterOn = !!(rec || bound || minScore || src || tag || date || stage);
+  const anyFilterOn = !!(rec || bound || scoreValue || src || tag || date || stage || scoreInvalid);
   function clearFilters() {
-    const p = new URLSearchParams(params);
     // The PLACE (folder) survives — it's where the user is browsing, not a
     // filter; only the row-level constraints reset.
-    ["recommendation", "bound", "min_score", "source", "tag", "date", "crm_status"].forEach((k) => p.delete(k));
-    setParams(p, { replace: true });
+    setScoreDraft("");
+    setParams(clearCompanyRefinements(params), { replace: true });
   }
 
   // Folders catalog (Phase B.2) — persisted, empty-allowed clickable groups.
@@ -354,6 +354,7 @@ export default function Leads() {
   // Pending delete: a single email, or "*" for the whole bulk selection. The
   // reason dialog must answer BEFORE anything is deleted (mandatory reason).
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState("");
   const [bulkDeleteBusy, setBulkDeleteBusy] = useState(false);
   const del = useMutation({
     mutationFn: (v: { email: string; reason: DeleteReason }) =>
@@ -377,20 +378,28 @@ export default function Leads() {
   });
 
   function handleDelete(email: string) {
+    if (selectionBusy) return;
+    setDeleteError("");
     setPendingDelete(email); // the mandatory-reason dialog decides from here
   }
 
   async function confirmDelete(reason: DeleteReason) {
+    setDeleteError("");
     if (pendingDelete === "*") {
       // Bulk: the chosen reason applies to every selected lead.
       const emails = [...selected];
       if (emails.length > 0) {
         setBulkDeleteBusy(true);
         try {
-          await Promise.allSettled(
+          const results = await Promise.allSettled(
             emails.map((email) => api.deleteLead(email, reason)),
           );
-          setSelected(new Set());
+          const failed = emails.filter((_, index) => results[index].status === "rejected");
+          setSelected(new Set(failed));
+          if (failed.length) {
+            setDeleteError(`${emails.length - failed.length} deleted. ${failed.length} failed and remain selected. Retry or close this dialog.`);
+            return;
+          }
         } finally {
           setBulkDeleteBusy(false);
           qc.invalidateQueries({ queryKey: ["leads"] });
@@ -404,6 +413,9 @@ export default function Leads() {
       setBusyEmail(pendingDelete);
       try {
         await del.mutateAsync({ email: pendingDelete, reason });
+      } catch (error) {
+        setDeleteError(error instanceof Error ? error.message : "Could not delete this company. Try again.");
+        return;
       } finally {
         setBusyEmail(null);
       }
@@ -416,7 +428,8 @@ export default function Leads() {
       return;
     }
     setJunkNote("");
-    await clearJunk.mutateAsync();
+    try { await clearJunk.mutateAsync(); }
+    catch (error) { setJunkNote(error instanceof Error ? error.message : "Could not clear junk. Try again."); }
   }
 
   // --- Organization (Phase B): folders + tags per lead, bulk assign, manage. ---
@@ -432,17 +445,23 @@ export default function Leads() {
   const [editEmail, setEditEmail] = useState<string | null>(null);
   const [editFolder, setEditFolder] = useState("");
   const [editTags, setEditTags] = useState("");
+  const [editError, setEditError] = useState("");
   function startEdit(email: string) {
+    if (selectionBusy) return;
     const lead = leads.find((l) => l.email === email);
     setEditEmail(email);
+    setEditError("");
     setEditFolder(lead?.folder ?? "");
     setEditTags((lead?.tags ?? []).join(", "));
   }
   async function saveEdit() {
     if (!editEmail) return;
     const tags = editTags.split(",").map((s) => s.trim()).filter(Boolean);
-    await organize.mutateAsync({ email: editEmail, folder: editFolder.trim(), tags });
-    setEditEmail(null);
+    setEditError("");
+    try {
+      await organize.mutateAsync({ email: editEmail, folder: editFolder.trim(), tags });
+      setEditEmail(null);
+    } catch (error) { setEditError(error instanceof Error ? error.message : "Could not organize this company. Try again."); }
   }
 
   const [bulkFolder, setBulkFolder] = useState("");
@@ -450,41 +469,30 @@ export default function Leads() {
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkNotice, setBulkNotice] = useState("");
   const [bulkHasError, setBulkHasError] = useState(false);
+  const [bulkFailures, setBulkFailures] = useState<{ email: string; message: string }[]>([]);
   async function applyBulk() {
-    if (selected.size === 0) return;
+    if (selected.size === 0 || bulkBusy) return;
     const addTags = bulkTagsIn.split(",").map((s) => s.trim()).filter(Boolean);
     const folderToSet = bulkFolder.trim();
     setBulkBusy(true);
     setBulkNotice("");
     setBulkHasError(false);
+    setBulkFailures([]);
     try {
       const emails = [...selected];
-      let updated = 0;
-      let skipped = 0;
-      const failed: string[] = [];
-      for (let start = 0; start < emails.length; start += 500) {
-        const batch = emails.slice(start, start + 500);
-        setBulkNotice(`Moving ${Math.min(start + batch.length, emails.length)} of ${emails.length} selected emails…`);
-        try {
-          const result = await api.organizeLeadsBulk({
-            emails: batch,
-            ...(folderToSet ? { folder: folderToSet } : {}),
-            add_tags: addTags,
-            only_campaign_available: campaignView === "available",
-          });
-          updated += result.updated;
-          skipped += result.skipped_in_campaign.length;
-          failed.push(...result.failed);
-        } catch {
-          failed.push(...batch);
-        }
-      }
-      setBulkNotice(`${updated} lead(s) moved${skipped ? ` · ${skipped} already in campaigns skipped` : ""}${failed.length ? ` · ${failed.length} failed (still selected to retry)` : ""}.`);
-      setBulkHasError(failed.length > 0 || skipped > 0);
-      setSelected(new Set(failed));
+      const result = await organizeSelection({
+        emails, folder: folderToSet || undefined, addTags, onlyAvailable: campaignView === "available",
+        bulk: batch => api.organizeLeadsBulk({ emails: batch, ...(folderToSet ? { folder: folderToSet } : {}), add_tags: addTags, only_campaign_available: campaignView === "available" }),
+        metadata: api.getLead, organize: api.organizeLead, campaignRecipients: api.campaignRecipientStatus,
+        progress: (completed, total) => setBulkNotice(`Organizing ${completed} of ${total} selected companies…`),
+      });
+      setBulkNotice(`${result.updated} company update(s) saved${result.skipped.length ? ` · ${result.skipped.length} already in campaigns skipped` : ""}${result.failed.length ? ` · ${result.failed.length} failed (still selected to retry)` : ""}.`);
+      setBulkHasError(result.failed.length > 0);
+      setBulkFailures(result.failed);
+      setSelected(new Set(result.failed.map(row => row.email)));
       qc.invalidateQueries({ queryKey: ["leads"] });
       qc.invalidateQueries({ queryKey: ["folders"] });
-      if (failed.length === 0) {
+      if (result.failed.length === 0) {
         setBulkFolder("");
         setBulkTagsIn("");
       }
@@ -497,7 +505,8 @@ export default function Leads() {
   }
 
   function handleBulkDelete() {
-    if (selected.size === 0) return;
+    if (selected.size === 0 || selectionBusy) return;
+    setDeleteError("");
     setPendingDelete("*"); // bulk marker — dialog asks ONE reason for all
   }
 
@@ -530,9 +539,11 @@ export default function Leads() {
 
   // --- Selection state ---
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const selectionBusy = bulkBusy || bulkDeleteBusy;
   const allVisibleSelected = visibleLeads.length > 0 && visibleLeads.every((lead) => selected.has(lead.email));
 
   function toggleSelect(email: string) {
+    if (selectionBusy) return;
     setSelected((prev) => {
       const next = new Set(prev);
       if (next.has(email)) next.delete(email);
@@ -542,6 +553,7 @@ export default function Leads() {
   }
 
   function toggleSelectAll() {
+    if (selectionBusy) return;
     setSelected((previous) => {
       const next = new Set(previous);
       if (visibleLeads.every((lead) => next.has(lead.email))) {
@@ -582,8 +594,8 @@ export default function Leads() {
   // the current content height — on mount the table is often still shorter than
   // the target (refetch, wrapped rows), so a single assignment lands short.
   useLayoutEffect(() => {
-    if (isLoading || savedScrollTop <= 0) return;
-    const target = savedScrollTop;
+    const target = leadListScrollTarget(location, navigationType);
+    if (isLoading || target === null || location.hash) return;
     let frames = 0;
     let raf = 0;
     const apply = () => {
@@ -597,42 +609,54 @@ export default function Leads() {
     };
     apply();
     return () => cancelAnimationFrame(raf);
-  }, [isLoading]);
+  }, [isLoading, location.pathname, location.search, location.hash, location.key, navigationType]);
 
-  // Export runs SERVER-SIDE (Phase 2): the CSV honours the exact filters the
-  // Companies list shows and exports the WHOLE matching set — the downloadable
-  // file no longer depends on how many pages happen to be loaded on screen.
-  const exportSelected = useCallback(async () => {
-    if (selected.size === 0) return;
-    try {
-      const csv = await api.exportCsvData({
-        emails: [...selected],
-        folder: folder || undefined,
-      });
-      downloadCsvText(csv, `leads-selected-${selected.size}.csv`);
-    } catch {
-      window.alert("Export selected done nahi ho saka (server ne CSV nahi diya).");
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportError, setExportError] = useState("");
+  // Resolve the exact current audience through the paged list API. The legacy
+  // CSV endpoint does not understand import, CRM-stage or campaign filters.
+  const exportRows = useCallback(async (emails: string[], filename: string) => {
+    if (!emails.length) throw new Error("There are no matching companies to export.");
+    const parts: string[] = [];
+    for (const batch of exportEmailBatches(emails)) {
+      const csv = await api.exportCsvData({ emails: batch, folder: "*" });
+      parts.push(csv);
     }
-  }, [selected, folder]);
+    downloadCsvText(combineCsvExports(parts), filename);
+  }, []);
+
+  const exportSelected = useCallback(async () => {
+    if (!selected.size || exportBusy) return;
+    setExportBusy(true); setExportError("");
+    try { await exportRows([...selected], `leads-selected-${selected.size}.csv`); }
+    catch (error) { setExportError((error as Error).message || "Could not export your selected companies. Try again."); }
+    finally { setExportBusy(false); }
+  }, [selected, exportBusy, exportRows]);
 
   const exportAll = useCallback(async () => {
+    if (exportBusy) return;
+    setExportBusy(true); setExportError("");
     try {
-      const csv = await api.exportCsvData({
-        recommendation: rec === "contact_now" || rec === "nurture" ? rec : undefined,
-        import_id: importId || undefined,
-        folder: folder || undefined,
-        tag: tag || undefined,
-        date: date || undefined,
-        source: src || undefined,
-        bound: bound === "" ? undefined : bound === "true",
-        min_score: minScore === "" ? undefined : Number(minScore),
-        q: q || undefined,
-      });
-      downloadCsvText(csv, `leads-${rec || "all"}.csv`);
-    } catch {
-      window.alert("Export done nahi ho saka (server ne CSV nahi diya).");
-    }
-  }, [rec, folder, tag, date, src, bound, minScore, q, importId]);
+      const emails = new Set<string>();
+      let offset = 0;
+      while (true) {
+        const page = await api.pageLeads({
+          recommendation: rec || undefined, bound: bound === "" ? undefined : bound === "true",
+          min_score: minScore === "" ? undefined : Number(minScore), source: src || undefined,
+          import_id: importId || undefined, folder: importId ? "*" : folder || undefined,
+          tag: tag || undefined, date: date || undefined, crm_status: stage || undefined,
+          q: q || undefined, campaign_status: campaignView === "all" ? undefined : campaignView,
+          campaign_id: campaignFocus || undefined, limit: 500, offset,
+        });
+        page.rows.forEach(row => emails.add(row.email));
+        offset += page.rows.length;
+        if (!page.rows.length || offset >= page.total) break;
+      }
+      await exportRows([...emails], `leads-${rec || "all"}.csv`);
+    } catch (error) { setExportError((error as Error).message || "Could not export this view. Try again."); }
+    finally { setExportBusy(false); }
+  }, [rec, folder, tag, date, src, bound, minScore, q, importId, stage, campaignView, campaignFocus, exportBusy, exportRows]);
+
 
   return (
     <div className="workspace-page companies-page">
@@ -640,12 +664,13 @@ export default function Leads() {
         <PageHeader
           eyebrow="Company workspace"
           title={q ? `Results for "${params.get("q")}"` : importId ? "File research leads" : "Companies"}
-          subtitle="Explore your research, review the evidence and prioritize your next conversation."
+          subtitle="Your company ledger. Follow the evidence, choose the right relationship stage and move the next conversation forward."
         />
         <div className="directory-actions flex flex-wrap items-center gap-2">
           {selected.size > 0 && (
             <button
               onClick={exportSelected}
+              disabled={exportBusy}
               className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-indigo-500"
             >
               <Download className="w-4 h-4" />
@@ -654,13 +679,14 @@ export default function Leads() {
           )}
           <button
             onClick={exportAll}
+            disabled={exportBusy}
             className="inline-flex items-center gap-2 rounded-lg border border-white/5 px-4 py-2 text-[13px] text-slate-300 hover:bg-white/[0.04]"
           >
-            <Download className="w-4 h-4" /> Export All
+            {exportBusy ? <Spinner className="w-4 h-4" /> : <Download className="w-4 h-4" />} {exportBusy ? "Preparing export…" : "Export this view"}
           </button>
           <button
             onClick={handleClearJunk}
-            disabled={clearJunk.isPending}
+            disabled={selectionBusy || clearJunk.isPending}
             className="inline-flex items-center gap-2 rounded-lg border border-rose-400/20 bg-rose-500/10 px-4 py-2 text-[13px] text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
           >
             {clearJunk.isPending ? <Spinner className="h-4 w-4" /> : <Trash2 className="w-4 h-4" />}
@@ -669,15 +695,17 @@ export default function Leads() {
         </div>
       </div>
 
-      {/* Mini stat strip — the current view at a glance, Dashboard-style.
+      {exportError && <p role="alert" className="directory-alert">{exportError}</p>}
+
+      {/* Quick filters use actual loaded research and full matching totals.
           EVERY card acts on click: In-this-view resets the filters, the
           others toggle their filter (second click turns it off). Counts are
           from the loaded rows; "loaded" appears when the server total is
           larger (honest paging). */}
       {!isLoading && leads.length > 0 && (
-        <div className="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="company-summary-strip" aria-label="Company overview and quick filters">
           <StatMini
-            label="In this view"
+            label="Companies in this view"
             value={totalLeads.toLocaleString()}
             sub={leads.length < totalLeads ? `${leads.length} loaded — Show more for the rest` : "all loaded"}
             icon={Layers}
@@ -685,7 +713,7 @@ export default function Leads() {
             onClick={clearFilters}
           />
           <StatMini
-            label="Contact Now"
+            label="Ready to contact"
             value={contactNowCount.toLocaleString()}
             sub={`${pctOf(contactNowCount, leads.length)} of loaded`}
             icon={Flame}
@@ -703,7 +731,7 @@ export default function Leads() {
             onClick={() => setRec(rec === "nurture" ? "" : "nurture")}
           />
           <StatMini
-            label="Avg potential"
+            label="Average potential"
             value={avgScore.toFixed(1)}
             sub={`${pctOf(boundCount, leads.length)} decision-maker bound`}
             icon={bound === "true" ? UserCheck : Gauge}
@@ -714,23 +742,25 @@ export default function Leads() {
         </div>
       )}
 
-      <section className="company-library" aria-label="Company folders and tags">
-      <div className="directory-section-heading"><h2>Your collections</h2><span>Organize companies by folder or tag</span></div>
+      <div className="company-workbench">
+      <aside className="company-collections" aria-label="Company collections and filters">
+      <details open className="company-library" aria-label="Company folders and tags">
+      <summary className="directory-section-heading"><FolderOpen size={16} aria-hidden="true" /><h2>Collections</h2><span>Folders &amp; tags</span><ChevronDown size={16} className="collection-disclosure" aria-hidden="true" /></summary>
       <div className="collection-row flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
         <PlaceChip
-          active={folder === "" && !tag && !date}
+          active={folder === "" && !tag && !date && !importId}
           icon={<Inbox className="w-3.5 h-3.5" />}
           onClick={() => setPlace("", "")}
-          title="Unfiled inbox — sirf wo leads jo kisi folder me nahi hain"
+          title="Companies that have not been filed in a folder"
         >
           Inbox <span className="font-semibold">{catalog?.unfiled ?? 0}</span>
         </PlaceChip>
         <PlaceChip
-          active={folder === "*"}
+          active={folder === "*" && !importId}
           icon={<Layers className="w-3.5 h-3.5" />}
           onClick={() => setPlace("*", "")}
-          title="All — har place ka data (inbox + saare folders)"
+          title="All companies from your inbox and folders"
         >
           All <span className="font-semibold">{catalog?.total ?? 0}</span>
         </PlaceChip>
@@ -760,7 +790,7 @@ export default function Leads() {
           <PlaceChip
             key={f.name}
             active={folder === f.name}
-            icon={<span className="text-amber-300">📁</span>}
+            icon={<FolderOpen className="w-3.5 h-3.5" />}
             onClick={() => setPlace(f.name, "")}
             title={`${f.name} folder ke saare leads`}
           >
@@ -790,7 +820,7 @@ export default function Leads() {
             title="Naya folder, rename, delete — saari organization"
             className="inline-flex items-center gap-1.5 rounded-full border border-white/5 bg-white/[0.03] px-3 py-1.5 text-[12.5px] text-slate-300 hover:bg-white/[0.06] hover:text-slate-100"
           >
-            ⚙ Manage folders &amp; tags
+            <Settings2 size={14} aria-hidden="true" /> Manage collections
           </button>
           <ManageMenu
             open={manageOpen}
@@ -802,9 +832,124 @@ export default function Leads() {
           />
         </div>
       </div>
+      </details>
+      {/* Filters */}
+      <section className="company-filters" aria-label="Company filters">
+      <div className="directory-section-heading"><Search size={16} aria-hidden="true" /><h2>Refine this view</h2><span>Filter by opportunity, research date or relationship stage</span></div>
+      <div className="filter-grid">
+        <Filter>
+          <span className={labelCls}>Recommendation</span>
+          <Select
+            className="w-36"
+            ariaLabel="Recommendation"
+            value={rec}
+            onChange={(v) => setRec(v as RecFilter)}
+            options={[
+              { value: "", label: "Actionable" },
+              { value: "contact_now", label: "Contact Now" },
+              { value: "nurture", label: "Nurture" },
+            ]}
+          />
+        </Filter>
+        <Filter>
+          <span className={labelCls}>Decision-maker</span>
+          <Select
+            className="w-32"
+            ariaLabel="Decision-maker binding"
+            value={bound}
+            onChange={(v) => setBound(v as BoundFilter)}
+            options={[
+              { value: "", label: "All" },
+              { value: "true", label: "Bound" },
+              { value: "false", label: "Unbound" },
+            ]}
+          />
+        </Filter>
+        <Filter>
+          <span className={labelCls}>Min score</span>
+          <input
+            type="number"
+            aria-label="Minimum potential score"
+            min={0}
+            max={10}
+            step="any"
+            value={scoreDraft}
+            onChange={(e) => setMinScore(e.target.value)}
+            aria-invalid={scoreInvalid || undefined}
+            aria-describedby={scoreInvalid ? "company-score-error" : undefined}
+            placeholder="Any"
+            className={`${selectCls} w-24`}
+          />
+          {scoreInvalid && <small id="company-score-error" role="status" className="company-score-error">Enter a score from 0 to 10.</small>}
+        </Filter>
+        <Filter>
+          <span className={labelCls}>Run / source</span>
+          <Select
+            className="w-52"
+            ariaLabel="Research run or source"
+            value={src}
+            onChange={setSource}
+            placeholder="All runs"
+            options={[{ value: "", label: "All runs" }, ...sourceOptions.filter(Boolean).map((s) => ({ value: s, label: s }))]}
+          />
+        </Filter>
+        <Filter>
+          <span className={labelCls}>Tag</span>
+          <Select
+            className="w-44"
+            ariaLabel="Company tag"
+            value={tag}
+            onChange={setTag}
+            placeholder="All"
+            options={[{ value: "", label: "All tags" }, ...uniqueTags.map((t) => ({
+              value: t,
+              label: `${t} (${tagCounts.get(t)})`,
+            }))]}
+          />
+        </Filter>
+        <Filter>
+          <span className={labelCls}>Extracted</span>
+          <Select
+            className="w-40"
+            ariaLabel="Research date"
+            value={date}
+            onChange={setDate}
+            placeholder="All dates"
+            options={[{ value: "", label: "All dates" }, ...uniqueDates.map((d) => ({ value: d, label: fmtDate(d) }))]}
+          />
+        </Filter>
+        <Filter>
+          <span className={labelCls}>Stage</span>
+          <Select
+            className="w-40"
+            ariaLabel="Relationship stage"
+            value={stage}
+            onChange={setStage}
+            placeholder="All stages"
+            options={[{ value: "", label: "All stages" }, ...CRM_STAGES.map((s) => ({ value: s, label: crmStageLabel(s) }))]}
+          />
+        </Filter>
+        <button
+          onClick={() => refetch()}
+          className="rounded-lg border border-white/5 px-3 py-2 text-[13px] text-slate-300 hover:bg-white/[0.04] inline-flex items-center gap-1"
+        >
+          {isFetching ? <Spinner className="h-4 w-4" /> : <RefreshCw size={14} />} Refresh
+        </button>
+        {anyFilterOn && (
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="inline-flex items-center gap-1 rounded-lg border border-white/5 px-3 py-2 text-[13px] text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]"
+          >
+            <X className="w-3.5 h-3.5" /> Clear filters
+          </button>
+        )}
+      </div>
       </section>
+      </aside>
+      <section className="company-ledger" aria-label="Matching company research">
       <button type="button" onClick={() => setCampaignPanelOpen((open) => !open)} aria-expanded={campaignPanelOpen} aria-controls="companies-campaign-status"
-        className="mt-4 inline-flex min-h-11 items-center gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-4 text-[13px] font-medium text-slate-100 hover:bg-white/[0.08]">
+        className="company-campaign-toggle mt-4 inline-flex min-h-11 items-center gap-2 rounded-lg border border-white/10 bg-white/[0.04] px-4 text-[13px] font-medium text-slate-100 hover:bg-white/[0.08]">
         Campaign status{campaignView !== "all" ? ` · ${campaignView === "unsent" ? "Not sent" : campaignView === "available" ? "Available" : "Sent"}` : ""}
         <ChevronDown className={`h-4 w-4 transition-transform ${campaignPanelOpen ? "rotate-180" : ""}`} aria-hidden="true" />
       </button>
@@ -824,7 +969,7 @@ export default function Leads() {
             key={value}
             type="button"
             onClick={() => { setCampaignView(value); setCampaignFocus(0); setSelected(new Set()); setBulkNotice(""); }}
-            disabled={value !== "all" && !campaignUsageQ.data}
+            disabled={selectionBusy || (value !== "all" && !campaignUsageQ.data)}
             aria-pressed={campaignView === value}
             className={`min-h-11 rounded-lg border px-3 py-2 text-[12.5px] font-medium disabled:opacity-50 ${campaignView === value && !campaignFocus ? "border-teal-400/40 bg-teal-500/15 text-teal-100" : "border-white/10 text-slate-200 hover:bg-white/[0.06]"}`}
           >{label} {campaignUsageQ.data && <strong className="ml-1 tabular-nums">{(campaignUsageQ.data[value === "all" ? "total" : value] ?? 0).toLocaleString()}</strong>}</button>
@@ -839,8 +984,8 @@ export default function Leads() {
               <div key={item.id} className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.035] px-3 py-2">
                 <span className="min-w-0 truncate text-xs font-medium text-slate-100" title={item.name}>{item.name}</span>
                 <div className="flex shrink-0 gap-1">
-                  <button type="button" disabled={!item.unsent} onClick={() => { setCampaignView("unsent"); setCampaignFocus(item.id); setSelected(new Set()); }} className="min-h-10 rounded-md border border-sky-400/25 px-2 text-xs text-sky-200 disabled:opacity-40" aria-label={`${item.unsent} unsent emails in ${item.name}`} title="In campaign, not sent">{item.unsent} waiting</button>
-                  <button type="button" disabled={!item.sent} onClick={() => { setCampaignView("sent"); setCampaignFocus(item.id); setSelected(new Set()); }} className="min-h-10 rounded-md border border-emerald-400/25 px-2 text-xs text-emerald-200 disabled:opacity-40" aria-label={`${item.sent} sent emails in ${item.name}`} title="Sent from campaign">{item.sent} sent</button>
+                  <button type="button" disabled={selectionBusy || !item.unsent} onClick={() => { setCampaignView("unsent"); setCampaignFocus(item.id); setSelected(new Set()); }} className="min-h-10 rounded-md border border-sky-400/25 px-2 text-xs text-sky-200 disabled:opacity-40" aria-label={`${item.unsent} unsent emails in ${item.name}`} title="In campaign, not sent">{item.unsent} waiting</button>
+                  <button type="button" disabled={selectionBusy || !item.sent} onClick={() => { setCampaignView("sent"); setCampaignFocus(item.id); setSelected(new Set()); }} className="min-h-10 rounded-md border border-emerald-400/25 px-2 text-xs text-emerald-200 disabled:opacity-40" aria-label={`${item.sent} sent emails in ${item.name}`} title="Sent from campaign">{item.sent} sent</button>
                 </div>
               </div>
             ))}
@@ -849,7 +994,7 @@ export default function Leads() {
         </div>
       )}
       </section>}
-      <p className="mt-1 text-xs text-slate-400">Select emails across loaded pages, then set one folder. Use Show more to load the next page; selection stays saved.</p>
+      <p className="directory-help">Select companies to organize or export them together. Your selection stays when you load more rows.</p>
           {junkNote && (
             <p className="mt-3 text-[12.5px] text-emerald-300 bg-emerald-500/10 rounded-lg px-3 py-2">
               {junkNote}
@@ -858,11 +1003,11 @@ export default function Leads() {
 
       {/* Bulk organize bar — appears when rows are selected */}
       {selected.size > 0 && (
-        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-indigo-500/20 bg-indigo-500/10 px-3 py-2.5">
+        <fieldset disabled={selectionBusy} aria-busy={selectionBusy} className="company-selection-toolbar min-w-0 mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-indigo-500/20 bg-indigo-500/10 px-3 py-2.5">
           <span className="text-[12.5px] font-medium text-indigo-200">
             Bulk organize ({selected.size} selected)
           </span>
-          <button type="button" onClick={() => setSelected(new Set())} className="min-h-10 rounded-md px-2 text-xs text-slate-300 underline hover:text-white">Clear selection</button>
+          <button type="button" disabled={selectionBusy} onClick={() => setSelected(new Set())} className="min-h-10 rounded-md px-2 text-xs text-slate-300 underline hover:text-white disabled:opacity-50">Clear selection</button>
           <Combobox
             className="w-40"
             value={bulkFolder}
@@ -886,140 +1031,34 @@ export default function Leads() {
           </button>
           <button
             onClick={handleBulkDelete}
-            disabled={bulkDeleteBusy}
+            disabled={selectionBusy}
             className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2 text-[12.5px] font-medium text-white hover:bg-rose-500 disabled:opacity-50"
           >
             {bulkDeleteBusy ? <Spinner className="h-3.5 w-3.5" /> : <Trash2 className="w-3.5 h-3.5" />}
             Delete selected ({selected.size})
           </button>
-        </div>
+        </fieldset>
       )}
-      {bulkNotice && <p role="status" className={`mt-2 rounded-lg border px-3 py-2 text-[12.5px] ${bulkHasError ? "border-rose-400/30 bg-rose-500/10 text-rose-200" : "border-teal-400/20 bg-teal-500/10 text-teal-100"}`}>{bulkNotice}</p>}
+      {bulkNotice && <p role={bulkHasError ? "alert" : "status"} className={`mt-2 rounded-lg border px-3 py-2 text-[12.5px] ${bulkHasError ? "border-rose-400/30 bg-rose-500/10 text-rose-200" : "border-teal-400/20 bg-teal-500/10 text-teal-100"}`}>{bulkNotice}</p>}
+      {bulkFailures.length > 0 && <details className="directory-alert"><summary>Review failed company updates</summary><ul>{bulkFailures.map(row => <li key={row.email}><strong>{row.email}</strong>: {row.message}</li>)}</ul></details>}
 
       {inGlobalSearch ? (
-        <p className="text-[12.5px] text-indigo-300/90">
-          🔎 {date ? `Date "${fmtDate(date)}"` : "Tag"} search — har folder me dhundho
-          (foldered leads bhi isme aate hain). Zero karne ke liye Clear dabao.
+        <p className="directory-help text-[12.5px] text-indigo-300/90">
+          {importId ? "File research collection" : date ? `Research date: ${fmtDate(date)}` : "Tag filter"}. This view includes matching companies across all folders.
         </p>
       ) : null}
       {folder === "*" ? (
-        <p className="text-[12.5px] text-slate-400">
-          🗂 All — har place ka data (Unfiled inbox + saare folders). Folder view par
-          wapas jaane ke liye upar 📁 folder chips me se apna folder chuno.
+        <p className="directory-help text-[12.5px] text-slate-400">
+          All companies includes your inbox and every folder. Choose a collection above to narrow the view.
         </p>
       ) : null}
 
-      {/* Filters */}
-      <section className="company-filters" aria-label="Company filters">
-      <div className="directory-section-heading"><h2>Refine your view</h2><span>Find the companies that matter now</span></div>
-      <div className="filter-grid">
-        <Filter>
-          <span className={labelCls}>Recommendation</span>
-          <Select
-            className="w-36"
-            value={rec}
-            onChange={(v) => setRec(v as RecFilter)}
-            options={[
-              { value: "", label: "Actionable" },
-              { value: "contact_now", label: "Contact Now" },
-              { value: "nurture", label: "Nurture" },
-            ]}
-          />
-        </Filter>
-        <Filter>
-          <span className={labelCls}>Decision-maker</span>
-          <Select
-            className="w-32"
-            value={bound}
-            onChange={(v) => setBound(v as BoundFilter)}
-            options={[
-              { value: "", label: "All" },
-              { value: "true", label: "Bound" },
-              { value: "false", label: "Unbound" },
-            ]}
-          />
-        </Filter>
-        <Filter>
-          <span className={labelCls}>Min score</span>
-          <input
-            type="number"
-            min={0}
-            max={10}
-            value={minScore}
-            onChange={(e) => setMinScore(e.target.value)}
-            placeholder="Any"
-            className={`${selectCls} w-24`}
-          />
-        </Filter>
-        <Filter>
-          <span className={labelCls}>Run / source</span>
-          <Select
-            className="w-52"
-            value={src}
-            onChange={setSource}
-            placeholder="All runs"
-            options={sourceOptions.map((s) => ({ value: s, label: s }))}
-          />
-        </Filter>
-        <Filter>
-          <span className={labelCls}>Tag</span>
-          <Select
-            className="w-44"
-            value={tag}
-            onChange={setTag}
-            placeholder="All"
-            options={uniqueTags.map((t) => ({
-              value: t,
-              label: `${t} (${tagCounts.get(t)})`,
-            }))}
-          />
-        </Filter>
-        <Filter>
-          <span className={labelCls}>Extracted</span>
-          <Select
-            className="w-40"
-            value={date}
-            onChange={setDate}
-            placeholder="All dates"
-            options={uniqueDates.map((d) => ({ value: d, label: fmtDate(d) }))}
-          />
-        </Filter>
-        <Filter>
-          <span className={labelCls}>Stage</span>
-          <Select
-            className="w-40"
-            value={stage}
-            onChange={setStage}
-            placeholder="All stages"
-            options={CRM_STAGES.map((s) => ({ value: s, label: crmStageLabel(s) }))}
-          />
-        </Filter>
-        <button
-          onClick={() => refetch()}
-          className="rounded-lg border border-white/5 px-3 py-2 text-[13px] text-slate-300 hover:bg-white/[0.04] inline-flex items-center gap-1"
-        >
-          {isFetching ? <Spinner className="h-4 w-4" /> : "↻"} Refresh
-        </button>
-        {(folder || tag || date) && (
-          <button
-            onClick={() => {
-              const p = new URLSearchParams(params);
-              p.delete("folder");
-              p.delete("tag");
-              p.delete("date");
-              setParams(p, { replace: true });
-            }}
-            className="inline-flex items-center gap-1 rounded-lg border border-white/5 px-3 py-2 text-[13px] text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]"
-          >
-            <X className="w-3.5 h-3.5" /> Clear
-          </button>
-        )}
-      </div>
-      </section>
+
 
       {isError && (
-        <p className="text-[13px] text-rose-300 bg-rose-500/10 rounded-lg px-3 py-2">
+        <p role="alert" className="directory-alert">
           Failed to load leads: {(error as Error).message}
+          <button type="button" onClick={() => void refetch()} disabled={isFetching} className="ml-2 underline">Retry companies</button>
         </p>
       )}
 
@@ -1027,61 +1066,75 @@ export default function Leads() {
         <div className="flex items-center gap-2 text-slate-500 text-sm py-16 justify-center">
           <Spinner /> Loading leads…
         </div>
-      ) : leads.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-white/10 py-16 text-center text-slate-500 max-w-2xl mx-auto">
-          {!folder && !inGlobalSearch ? (
+      ) : isError && leads.length === 0 ? null : leads.length === 0 ? (
+        <div className="directory-empty">
+          <Search size={28} aria-hidden="true" />
+          <h2>{anyFilterOn || q ? "No companies match these filters" : !folder && !inGlobalSearch ? "Your inbox is clear" : "No companies in this view"}</h2>
+          {anyFilterOn || q ? (
             <>
-              Unfiled inbox khali hai — yahan sirf wohi companies dikhti hain
-              jo kisi folder me nahi gayin.{" "}
+              Adjust the filters{q ? " or search term" : ""} to see more companies.
+              {anyFilterOn && <button type="button" onClick={clearFilters} className="directory-secondary-action">Clear filters</button>}
+            </>
+          ) : !folder && !inGlobalSearch ? (
+            <>
+              The inbox contains companies that have not been moved to a folder. Open{" "}
               <button
                 onClick={() => navigate("/research")}
                 className="text-indigo-400 hover:underline"
               >
                 Research
               </button>{" "}
-              par naya search chalao, ya <span className="text-amber-300">upar
-              📁 folder chip</span> par click kar ke filed data dekho.
+              to find new companies, or choose a collection above to review saved research.
             </>
           ) : folder === "*" ? (
             <>
-              Abhi koi lead research nahi hui.{" "}
+              No company research has been saved yet. Open{" "}
               <button
                 onClick={() => navigate("/research")}
                 className="text-indigo-400 hover:underline"
               >
                 Research
               </button>{" "}
-              screen par naya search chalao.
+              to find your first companies.
             </>
           ) : (
             <>
-              Is place / filter me koi lead match nahi huwa — koi aur folder{" "}
+              Try a different collection, return to{" "}
               <button
                 onClick={() => setFolder("")}
                 className="text-indigo-400 hover:underline"
               >
                 Unfiled
               </button>{" "}
-              par click kro, ya{" "}
+              , or open{" "}
               <button
                 onClick={() => navigate("/research")}
                 className="text-indigo-400 hover:underline"
               >
                 Research
               </button>{" "}
-              par naya search chalao.
+              to find more companies.
             </>
           )}
         </div>
       ) : (
         <>
-        <div className="directory-results-heading"><div><h2>Company directory</h2><span>{visibleLeads.length.toLocaleString()} shown · {leads.length.toLocaleString()} loaded of {totalLeads.toLocaleString()} matching companies</span></div><p>Open a company to review its research · Scroll across for more details</p></div>
-        <div className="company-table-scroll overflow-x-auto rounded-xl border border-white/5" tabIndex={0} role="region" aria-label="Company directory, scroll horizontally for all columns">
+        <div className="directory-results-heading">
+          <div><h2>Company directory</h2><span>{visibleLeads.length.toLocaleString()} shown from {totalLeads.toLocaleString()} matching companies</span></div>
+          <div className="company-density-control" role="group" aria-label="Company row spacing">
+            <span>Row spacing</span>
+            <div className="company-density-options">
+              <button type="button" aria-pressed={rowDensity === "comfortable"} onClick={() => changeRowDensity("comfortable")}>Comfortable</button>
+              <button type="button" aria-pressed={rowDensity === "compact"} onClick={() => changeRowDensity("compact")}>Compact</button>
+            </div>
+          </div>
+        </div>
+        <div className="company-table-scroll overflow-x-auto rounded-xl border border-white/5" data-density={rowDensity} tabIndex={0} role="region" aria-label="Company directory, scroll horizontally for all columns">
           <table className="company-table w-full text-[13.5px]">
             <thead>
               <tr className="bg-white/[0.02] text-left text-[12px] uppercase tracking-wide text-slate-500">
                 <th className="px-4 py-3 font-medium w-10">
-                  <button onClick={toggleSelectAll} disabled={visibleLeads.length === 0} aria-label="Select all shown companies" aria-pressed={allVisibleSelected} className="flex min-h-11 min-w-11 items-center justify-center disabled:opacity-50">
+                  <button onClick={toggleSelectAll} disabled={selectionBusy || visibleLeads.length === 0} aria-label="Select all shown companies" aria-pressed={allVisibleSelected} className="flex min-h-11 min-w-11 items-center justify-center disabled:opacity-50">
                     {allVisibleSelected ? (
                       <CheckSquare className="w-4 h-4 text-indigo-400" />
                     ) : (
@@ -1098,7 +1151,7 @@ export default function Leads() {
                 <th className="px-4 py-3 font-medium">Score</th>
                 <th className="px-4 py-3 font-medium">Recommendation</th>
                 <th className="px-4 py-3 font-medium">Reason</th>
-                <th className="px-4 py-3 font-medium w-20" />
+                <th className="px-4 py-3 font-medium w-20"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody>
@@ -1110,14 +1163,15 @@ export default function Leads() {
                 return (
                   <tr
                     key={l.email}
+                    data-selected={isChecked}
                     onClick={() => {
                       markVisited(l.email);
-                      saveLeadsScroll();
+                      saveLeadsScroll(location);
                       // Carry the list's OWN url (filters included) so the detail
                       // screen's back link returns to this folder/tag/date view
                       // instead of the bare Inbox.
                       navigate(`/leads/${encodeURIComponent(l.email)}`, {
-                        state: { from: location.pathname + location.search },
+                        state: { from: location.pathname + location.search, listLocationKey: location.key },
                       });
                     }}
                     /* Visited rows get a real marker (tint + ✓ badge), not just
@@ -1137,12 +1191,13 @@ export default function Leads() {
                     <td className="px-4 py-3">
                       <button
                         aria-label={`Select ${l.company || l.email}`}
+                        disabled={selectionBusy}
                         aria-pressed={isChecked}
                         onClick={(e) => {
                           e.stopPropagation();
                           toggleSelect(l.email);
                         }}
-                        className="flex items-center justify-center"
+                        className="flex min-h-11 min-w-11 items-center justify-center"
                       >
                         {isChecked ? (
                           <CheckSquare className="w-4 h-4 text-indigo-400" />
@@ -1160,28 +1215,28 @@ export default function Leads() {
                       <div className="flex items-center gap-1.5 font-medium text-white">
                         {isLast ? (
                           <span
-                            className="inline-flex h-4 shrink-0 items-center rounded bg-indigo-500/30 px-1 text-[9px] font-semibold uppercase tracking-wide text-indigo-200"
-                            title="Ye wohi lead hai jise aap ne last khola tha"
+                            className="inline-flex min-h-5 shrink-0 items-center rounded bg-indigo-500/30 px-1.5 text-[12px] font-semibold text-indigo-200"
+                            title="Last company you opened"
                           >
-                            last
+                            Last opened
                           </span>
                         ) : (
                           isVisited && (
                             <span
-                              className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/25 text-[10px] text-emerald-300"
-                              title="Aap is lead ka detail dekh chuke hain"
+                              className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-500/25 text-[12px] text-emerald-300"
+                              title="Research previously viewed"
                             >
                               ✓
                             </span>
                           )
                         )}
-                        <span className="truncate" title={l.company || l.email}>{l.company || "—"}</span>
+                        <Link to={`/leads/${encodeURIComponent(l.email)}`} state={{ from: location.pathname + location.search, listLocationKey: location.key }} onClick={(event) => { event.stopPropagation(); markVisited(l.email); saveLeadsScroll(location); }} className="company-open truncate text-left" title={l.company || l.email}>{l.company || "Company not named"}</Link>
                       </div>
                       <div className="truncate text-[12px] text-slate-400">{l.email}</div>
-                      {emailedEmails.has(l.email.toLowerCase()) ? <span className="mt-1 inline-flex max-w-full truncate rounded-md border border-emerald-400/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] text-emerald-200" title={campaignDetails[l.email.toLowerCase()]?.campaign_name}>Sent · {campaignDetails[l.email.toLowerCase()]?.campaign_name}</span> : queuedEmails.has(l.email.toLowerCase()) ? <span className="mt-1 inline-flex max-w-full truncate rounded-md border border-sky-400/30 bg-sky-500/10 px-1.5 py-0.5 text-[10.5px] text-sky-200" title={campaignDetails[l.email.toLowerCase()]?.campaign_name}>Not sent · {campaignDetails[l.email.toLowerCase()]?.campaign_name}</span> : null}
+                      {emailedEmails.has(l.email.toLowerCase()) ? <span className="mt-1 inline-flex max-w-full truncate rounded-md border border-emerald-400/30 bg-emerald-500/10 px-1.5 py-0.5 text-[12px] text-emerald-200" title={campaignDetails[l.email.toLowerCase()]?.campaign_name}>Sent · {campaignDetails[l.email.toLowerCase()]?.campaign_name}</span> : queuedEmails.has(l.email.toLowerCase()) ? <span className="mt-1 inline-flex max-w-full truncate rounded-md border border-sky-400/30 bg-sky-500/10 px-1.5 py-0.5 text-[12px] text-sky-200" title={campaignDetails[l.email.toLowerCase()]?.campaign_name}>Not sent · {campaignDetails[l.email.toLowerCase()]?.campaign_name}</span> : null}
                       {l.source && (
-                        <span className="mt-1 inline-flex max-w-full items-center truncate rounded-md border border-indigo-500/20 bg-indigo-500/10 px-1.5 py-0.5 text-[10.5px] text-indigo-300">
-                          🔍 {l.source}
+                        <span className="mt-1 inline-flex max-w-full items-center truncate rounded-md border border-indigo-500/20 bg-indigo-500/10 px-1.5 py-0.5 text-[12px] text-indigo-300">
+                          <Search size={11} aria-hidden="true" className="mr-1 shrink-0" /> {l.source}
                         </span>
                       )}
                       </div></div>
@@ -1215,21 +1270,21 @@ export default function Leads() {
                               setFolder(l.folder);
                             }}
                             title={`${l.folder} folder me is type ka data dekhein`}
-                            className="inline-flex items-center rounded-md border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 text-[10.5px] text-amber-300 hover:bg-amber-500/20"
+                            className="inline-flex items-center rounded-md border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 text-[12px] text-amber-300 hover:bg-amber-500/20"
                           >
-                            📁 {l.folder}
+                            <FolderOpen size={11} aria-hidden="true" className="mr-1" /> {l.folder}
                           </button>
                         )}
                         {l.tags.slice(0, 3).map((t) => (
                           <span
                             key={t}
-                            className="inline-flex items-center rounded-md border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 text-[10.5px] text-indigo-300"
+                            className="inline-flex items-center rounded-md border border-indigo-500/25 bg-indigo-500/10 px-1.5 py-0.5 text-[12px] text-indigo-300"
                           >
                             {t}
                           </span>
                         ))}
                         {l.tags.length > 3 && (
-                          <span className="inline-flex items-center rounded-md border border-white/10 px-1.5 py-0.5 text-[10.5px] text-slate-500">
+                          <span className="inline-flex items-center rounded-md border border-white/10 px-1.5 py-0.5 text-[12px] text-slate-500">
                             +{l.tags.length - 3}
                           </span>
                         )}
@@ -1247,22 +1302,22 @@ export default function Leads() {
                           setStage(stage === l.crm_status ? "" : l.crm_status);
                         }}
                         title={`Stage: ${crmStageLabel(l.crm_status)} — click to filter`}
-                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10.5px] font-medium ${crmStageBadge(l.crm_status)} ${
+                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[12px] font-medium ${crmStageBadge(l.crm_status)} ${
                           stage === l.crm_status ? "ring-1 ring-white/40" : ""
                         }`}
                       >
                         {crmStageLabel(l.crm_status)}
                       </button>
                       {l.next_action && (
-                        <div className="mt-1 max-w-[130px] truncate text-[11px] text-slate-500" title={l.next_action}>
+                        <div className="mt-1 max-w-[130px] truncate text-[12px] text-slate-500" title={l.next_action}>
                           → {l.next_action}
                         </div>
                       )}
                     </td>
                     <td className="px-4 py-3">
                       {l.created_at ? (
-                        <span className="inline-flex items-center rounded-md border border-white/10 px-1.5 py-0.5 text-[10.5px] text-slate-400 whitespace-nowrap">
-                          📅 {fmtDate(l.created_at)}
+                        <span className="inline-flex items-center rounded-md border border-white/10 px-1.5 py-0.5 text-[12px] text-slate-400 whitespace-nowrap">
+                          {fmtDate(l.created_at)}
                         </span>
                       ) : (
                         <span className="text-[12px] text-slate-600">—</span>
@@ -1295,7 +1350,8 @@ export default function Leads() {
                           setExpandedEmail(expanded ? null : l.email);
                         }}
                         className="w-full text-left"
-                        title={expanded ? "Chhupao" : l.reason || ""}
+                        title={expanded ? "Hide research" : l.reason || ""}
+                        aria-expanded={expanded}
                       >
                         {!expanded && (
                           <span className="block text-[12.5px] line-clamp-1">
@@ -1303,7 +1359,7 @@ export default function Leads() {
                           </span>
                         )}
                         {l.reason && (
-                          <span className="mt-0.5 inline-block text-[11px] text-indigo-400 hover:underline">
+                          <span className="mt-0.5 inline-block text-[12px] text-indigo-400 hover:underline">
                             {expanded ? "Hide research" : "Review research"}
                           </span>
                         )}
@@ -1331,6 +1387,7 @@ export default function Leads() {
                           startEdit(l.email);
                         }}
                         aria-label={`Organize ${l.email}`}
+                        disabled={selectionBusy}
                         title="Set folder / tags"
                         className="inline-flex items-center justify-center rounded-lg border border-white/5 p-1.5 text-slate-500 hover:text-amber-300 hover:border-amber-400/30"
                       >
@@ -1341,7 +1398,7 @@ export default function Leads() {
                           e.stopPropagation();
                           handleDelete(l.email);
                         }}
-                        disabled={busyEmail === l.email}
+                        disabled={selectionBusy || busyEmail === l.email}
                         aria-label={`Delete ${l.email}`}
                         title="Delete (data management)"
                         className="ml-1 inline-flex items-center justify-center rounded-lg border border-white/5 p-1.5 text-slate-500 hover:text-rose-300 hover:border-rose-400/30 disabled:opacity-50"
@@ -1375,7 +1432,7 @@ export default function Leads() {
               disabled={pageQ.isFetchingNextPage}
               className="inline-flex items-center gap-2 rounded-lg border border-white/5 bg-white/[0.02] px-5 py-2.5 text-[13px] text-slate-200 hover:bg-white/[0.06] disabled:opacity-60"
             >
-              {pageQ.isFetchingNextPage ? <Spinner className="h-4 w-4" /> : "↓"}
+              {pageQ.isFetchingNextPage ? <Spinner className="h-4 w-4" /> : <ArrowDown size={15} />}
               Show more ({leads.length} / {totalLeads})
             </button>
           </div>
@@ -1383,19 +1440,23 @@ export default function Leads() {
         </>
       )}
 
+      </section>
+      </div>
+
       {/* Organize one lead — modal editor */}
       {editEmail && (
-        <div
+        <DialogSurface
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6"
-          onClick={() => setEditEmail(null)}
+          onClose={() => setEditEmail(null)}
+          labelledBy="organize-company-title"
         >
           <div
             className="w-full max-w-md rounded-2xl border border-white/10 bg-[#11151E] p-5 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-[15px] font-semibold text-white">Organize lead</h2>
-              <button onClick={() => setEditEmail(null)} className="text-slate-500 hover:text-slate-200">
+              <h2 id="organize-company-title" className="text-[15px] font-semibold text-white">Organize company</h2>
+              <button type="button" aria-label="Close organization dialog" onClick={() => setEditEmail(null)} className="text-slate-500 hover:text-slate-200">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -1414,6 +1475,7 @@ export default function Leads() {
               placeholder="Hot, Texas, Follow-up"
               className={selectCls}
             />
+            {editError && <p role="alert" className="directory-alert">{editError}</p>}
             <div className="mt-5 flex justify-end gap-2">
               <button
                 onClick={() => setEditEmail(null)}
@@ -1431,7 +1493,7 @@ export default function Leads() {
               </button>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
 
       {/* Mandatory structured reason before any delete (single or bulk) —
@@ -1441,6 +1503,7 @@ export default function Leads() {
         busy={del.isPending || bulkDeleteBusy}
         onClose={() => setPendingDelete(null)}
         onConfirm={confirmDelete}
+        error={deleteError}
       />
     </div>
   );
@@ -1483,7 +1546,7 @@ function ProofLinks({
             {url}
           </a>
           {claims.filter(Boolean).map((c, j) => (
-            <p key={j} className="text-[11px] text-slate-500 mt-0.5">{c}</p>
+            <p key={j} className="text-[12px] text-slate-500 mt-0.5">{c}</p>
           ))}
         </li>
       ))}
@@ -1494,7 +1557,7 @@ function ProofLinks({
 function Badge({ value }: { value: string }) {
   const b = recommendationBadge(value);
   return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] ${b.cls}`}>
+    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[12px] ${b.cls}`}>
       <span className={`h-1.5 w-1.5 rounded-full ${b.dot}`} />
       {recommendationLabel(value)}
     </span>
@@ -1564,7 +1627,7 @@ function StatMini({
         </div>
       </div>
       <div className="mt-1.5 text-[22px] font-semibold text-white">{value}</div>
-      <div className="mt-0.5 text-[11.5px] text-slate-500">{sub}</div>
+      <div className="mt-0.5 text-[12px] text-slate-500">{sub}</div>
     </>
   );
   return onClick ? (

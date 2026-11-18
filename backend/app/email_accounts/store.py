@@ -205,7 +205,7 @@ class EmailAccountStore:
         row = conn.execute(
             "SELECT email, access_token, refresh_token, token_expires_at, "
             "status, scopes, provider, smtp_host, smtp_port, smtp_security, "
-            "smtp_username, smtp_password FROM email_accounts WHERE id = ? AND user_id = ?",
+            "smtp_username, smtp_password, display_name FROM email_accounts WHERE id = ? AND user_id = ?",
             (account_id, user_id),
         ).fetchone()
         conn.close()
@@ -222,6 +222,7 @@ class EmailAccountStore:
             "smtp_port": row[8] or 0, "smtp_security": row[9] or "",
             "smtp_username": row[10] or "",
             "smtp_password": decrypt_text(row[11]),
+            "display_name": row[12] or "",
         }
 
     def delete(self, account_id: int, user_id: str) -> bool:

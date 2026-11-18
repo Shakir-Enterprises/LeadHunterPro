@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from app.phones.store import PhoneLeadsStore
-from app.source_scout import boards, bulk_sync, probation, proposals, verifier
+from app.source_scout import boards, bulk_sync, official_sync, probation, proposals, verifier
 from app.source_scout.store import ScoutStore, get_store
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,7 @@ class ScoutWorker:
         sync_state_only: Callable[..., dict[str, Any]] = bulk_sync.sync_mn_state_only,
         sync_mn_trades: Callable[..., dict[str, Any]] = bulk_sync.sync_mn_verified_trades,
         sync_nyc_state_only: Callable[..., dict[str, Any]] = bulk_sync.sync_nyc_hic_state_only,
+        sync_official: Callable[..., dict[str, Any]] = official_sync.sync_official,
         phone_store: PhoneLeadsStore | None = None,
         ai_ask: Callable[[str], str] | None = None,
         now: Callable[[], datetime] = _utcnow,
@@ -45,12 +46,14 @@ class ScoutWorker:
         self._sync_state_only = sync_state_only
         self._sync_mn_trades = sync_mn_trades
         self._sync_nyc_state_only = sync_nyc_state_only
+        self._sync_official = sync_official
         self._phone_store = phone_store
         self._ai_ask = ai_ask
         self._now = now
         self._interval_s = interval_s
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._official_thread: threading.Thread | None = None
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -59,9 +62,60 @@ class ScoutWorker:
         self._thread = threading.Thread(
             target=self._run_forever, name="source-scout", daemon=True)
         self._thread.start()
+        self.start_official()
+
+    def start_official(self) -> None:
+        if self._official_thread and self._official_thread.is_alive():
+            return
+        self._stop.clear()
+        if self._phone_store is not None:
+            self._official_thread = threading.Thread(
+                target=self._run_official_forever, name="official-phone-sources", daemon=True)
+            self._official_thread.start()
 
     def stop(self) -> None:
         self._stop.set()
+
+    def run_official_once(self) -> dict[str, Any]:
+        if self._phone_store is None:
+            return {"skipped": "no_phone_store"}
+        seeded = boards.seed_registry(self._store)
+        result = self._sync_official(self._store, self._phone_store, now=self._now)
+        result["seeded"] = seeded
+        if self._sync_official is official_sync.sync_official:
+            # Existing board importers also keep collecting when the paid AI
+            # scout is disabled. Their own daily lease isolates retries.
+            result["legacy_boards"] = self._run_legacy_phone_imports()
+        return result
+
+    def _run_legacy_phone_imports(self) -> dict[str, Any]:
+        now = self._now().astimezone(timezone.utc)
+        stamp = now.isoformat(timespec="seconds")
+        job = "official_phone:existing_board_imports"
+        if not self._store.claim_scheduled_pass(job, stamp, (now + timedelta(hours=1)).isoformat(timespec="seconds")):
+            return {"skipped": "not_due"}
+        results: dict[str, Any] = {}
+        for name, sync in (("promoted", self._sync), ("mn_registration", self._sync_state_only),
+                           ("mn_license_join", self._sync_mn_trades), ("nyc_hic", self._sync_nyc_state_only)):
+            try:
+                results[name] = sync(self._store, self._phone_store)
+            except Exception as exc:
+                results[name] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
+        self._store.finish_scheduled_pass(job, now=stamp, next_due_at=(now + timedelta(days=1)).isoformat(timespec="seconds"),
+                                          outcome="success", detail=str(results)[:500])
+        return results
+
+    def _run_official_forever(self) -> None:
+        # Own thread and per-source durable schedules: an AI catalogue call
+        # cannot delay a phone import, and one board failure cannot stop others.
+        while not self._stop.is_set():
+            try:
+                result = self.run_official_once()
+                logger.info("official phone source pass: %s", result)
+            except Exception:
+                logger.exception("official phone source pass failed; retry next hour")
+            if self._stop.wait(self._interval_s):
+                break
 
     def _run_forever(self) -> None:
         while not self._stop.is_set():

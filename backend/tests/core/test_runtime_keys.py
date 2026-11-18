@@ -1,6 +1,6 @@
 """Tests for the RuntimeKeyStore overlay layer.
 
-WHY THIS FILE EXISTS — the admin screen manages API keys through this module.
+WHY THIS FILE EXISTS â€” the admin screen manages API keys through this module.
 Every key operation (set, clear, mask, apply) must be correct and safe: values
 must never leak in plain text, unknown keys must be silently ignored, and
 corrupt/missing files must never crash the backend.
@@ -96,12 +96,12 @@ def test_set_empty_disables_even_an_env_key(tmp_path) -> None:
 def test_masked_never_returns_full_value(tmp_path) -> None:
     """masked() must show only the last four characters, prefixed with bullets."""
     store = _store(tmp_path)
-    secret = "tvly-super-secret-key-1234"
+    secret = "tvly-fixture-masking-key-00000000"
     store.set("TAVILY_SEARCH_API_KEY", secret)
 
     masked = store.masked("TAVILY_SEARCH_API_KEY")
     assert secret not in masked, "full value must never appear in masked output"
-    assert masked == f"••••{secret[-4:]}"
+    assert masked == f"\u2022\u2022\u2022\u2022{secret[-4:]}"
 
 
 def test_masked_returns_empty_when_unset(tmp_path) -> None:
@@ -114,7 +114,7 @@ def test_masked_falls_back_to_env_value(tmp_path) -> None:
     """masked() uses env_value when the overlay has no entry for the key."""
     store = _store(tmp_path)
     result = store.masked("TAVILY_SEARCH_API_KEY", env_value="tvly-env-tail")
-    assert result == "••••tail"
+    assert result == "\u2022\u2022\u2022\u2022tail"
     assert "tvly-env-tail" not in result
 
 
@@ -233,7 +233,7 @@ def test_apply_live_mutates_settings_in_place_and_reports_changed() -> None:
     The hot-reload path depends on in-place mutation: modules hold references
     to the live settings object, so a copy would leave every existing reader
     on the old values. It must also report WHICH keys changed (a no-op is not
-    an applied change — honest logging, CLAUDE.md §6).
+    an applied change â€” honest logging, CLAUDE.md Â§6).
     """
     path = os.path.join(os.path.dirname(__file__), "_overlay_live_test.json")
     try:
@@ -288,3 +288,26 @@ def test_refresh_runtime_keys_picks_up_other_process_changes(tmp_path, monkeypat
     store.set("AI_API_KEY", "")
     assert config.refresh_runtime_keys() == ["AI_API_KEY"]
     assert fake.AI_API_KEY == ""
+
+
+def test_refresh_runtime_keys_detects_same_timestamp_and_size_replacement(tmp_path, monkeypatch):
+    """Rapid atomic replacement must be noticed even at coarse clock resolution."""
+    from app.core import config
+
+    store = _store(tmp_path)
+    fake = _FakeSettings()
+    monkeypatch.setattr(config, "_RuntimeKeyStore", lambda: store)
+    monkeypatch.setattr(config, "_RUNTIME_KEYS_STAMP", None)
+    monkeypatch.setattr(config, "_ENV_KEY_VALUES", {})
+    monkeypatch.setattr(config, "settings", fake)
+
+    store.set("AI_API_KEY", "fixture-value-one")
+    assert config.refresh_runtime_keys() == ["AI_API_KEY"]
+    old_stat = os.stat(store.path)
+    store.set("AI_API_KEY", "fixture-value-two")
+    os.utime(store.path, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+    assert os.stat(store.path).st_size == old_stat.st_size
+    assert os.stat(store.path).st_mtime_ns == old_stat.st_mtime_ns
+    assert config.refresh_runtime_keys() == ["AI_API_KEY"]
+    assert fake.AI_API_KEY == "fixture-value-two"
+    assert config.refresh_runtime_keys() == []

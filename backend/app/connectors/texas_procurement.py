@@ -40,6 +40,7 @@ from urllib.parse import urlparse
 from app.connectors.base_connector import BaseConnector
 from app.connectors.connector_result import ConnectorResult
 from app.connectors.industry_expansion import expand_industry
+from app.engines.verification.acceptance_gate import AcceptanceResult
 
 logger = logging.getLogger(__name__)
 

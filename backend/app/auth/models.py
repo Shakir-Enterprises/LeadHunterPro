@@ -1,7 +1,7 @@
 """User model + SQLite persistence for LeadHunter Pro auth.
 
 Separate database (users.db) — never mixed with lead_research.db.
-Admin seed: username=admin4269, password=223344, is_admin=True (first boot only).
+Admin bootstrap requires an explicit strong first-boot password.
 """
 
 from __future__ import annotations
@@ -32,6 +32,10 @@ class User:
     #: "both". Gates which vertical APIs the account may call (P3). Admins
     #: are always allowed every vertical.
     category: str = "both"
+
+    @property
+    def is_primary_owner(self) -> bool:
+        return bool(self.is_admin)
 
     def to_dict(self) -> dict:
         return {
@@ -173,12 +177,22 @@ class UserStore:
         conn.close()
         return self._row_to_user(row) if row else None
 
+    def get_by_email(self, email: str) -> User | None:
+        """Recovery must resolve one stored account, including legacy casing."""
+        with sqlite3.connect(self._db_path) as conn:
+            rows = conn.execute("SELECT * FROM users WHERE lower(email)=? LIMIT 2", (email.strip().lower(),)).fetchall()
+        return self._row_to_user(rows[0]) if len(rows) == 1 else None
+
+
     def verify_password(self, username: str, password: str) -> User | None:
         """Return User if credentials valid, None otherwise."""
         user = self.get_by_username(username)
         if user is None:
             return None
-        if bcrypt.checkpw(password.encode(), user.password_hash.encode()):
+        # Older bcrypt releases silently used the first72 bytes. Retain
+        # that verification behavior for existing accounts; new passwords
+        # are checked against the72-byte ceiling before they are stored.
+        if bcrypt.checkpw(password.encode("utf-8")[:72], user.password_hash.encode()):
             return user
         return None
 
@@ -187,15 +201,8 @@ class UserStore:
         user = self.get_by_username(username)
         if user is None:
             return False
-        pw_hash = bcrypt.hashpw(new_password.encode(), bcrypt.gensalt()).decode()
-        conn = sqlite3.connect(self._db_path)
-        conn.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?",
-            (pw_hash, user.id),
-        )
-        conn.commit()
-        conn.close()
-        return True
+        from app.auth.security import get_security_store
+        return get_security_store(self).change_password(user.id, new_password)
 
     def list_all(self) -> list[User]:
         """Every user, oldest first — the admin user-management view."""
@@ -217,12 +224,20 @@ class UserStore:
         return removed
 
     def ensure_admin(self, username: str = "admin4269",
-                     password: str = "223344",
+                     password: str | None = None,
                      email: str = "admin@leadhunter.local") -> User:
         """Seed admin user on first boot. Idempotent."""
         existing = self.get_by_username(username)
         if existing:
             return existing
+        password = password or os.environ.get("LEADHUNTER_ADMIN_BOOTSTRAP_PASSWORD", "")
+        if not password:
+            from app.core.config import settings
+            password = settings.LEADHUNTER_ADMIN_BOOTSTRAP_PASSWORD
+        if not password:
+            raise ValueError("Set LEADHUNTER_ADMIN_BOOTSTRAP_PASSWORD before creating the first administrator.")
+        from app.auth.security import validate_password
+        validate_password(password, username=username, email=email)
         pw_hash = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
         user = User(
             id=uuid.uuid4().hex[:12],

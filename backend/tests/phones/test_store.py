@@ -245,9 +245,19 @@ def test_historical_duplicate_claims_show_one_phone_and_use_one_credit(tmp_path)
          "person_name": "Joel D Johnson"},
     ])
     conn = store._conn()
+    # Modern add() merges these aliases. Seed the second row directly to
+    # reproduce a real historical database that predates that merge.
+    if conn.execute("SELECT count(*) FROM phone_leads").fetchone()[0] == 1:
+        conn.execute("INSERT INTO phone_leads "
+                     "(phone, person_name, business_name, trade, city, state, source, "
+                     "license_status, source_url, created_at, updated_at) "
+                     "SELECT phone, 'Joel D Johnson', '4J Electric Inc', trade, city, state, "
+                     "source, license_status, source_url, created_at, updated_at "
+                     "FROM phone_leads LIMIT 1")
     ids = [row[0] for row in conn.execute(
         "SELECT id FROM phone_leads ORDER BY id"
     )]
+    assert len(ids) == 2
     now = _now()
     for lead_id in ids:
         conn.execute("INSERT INTO phone_lead_owners "

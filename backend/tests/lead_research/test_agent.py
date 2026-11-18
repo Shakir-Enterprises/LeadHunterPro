@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+from tests.fixtures.research_source_support import (
+    ACME_BUSINESS, ACME_NEED, ACME_BID, ACME_RFP, JANE,
+    JANE_OWNER, SOFTWARE, acme_fetch, software_fetch, source_fact,
+    stored_fact, no_person,
+)
+
 import json
 
 from app.lead_research.agent import (
@@ -73,6 +79,8 @@ def test_is_placeholder_or_fake_domain_empty_is_junk():
 
 def _make_agent(
     ai_response=None,
+    company_pages=None,
+    company_refined_domain="acme.com",
     intent_evidence_plugins=None,
     event_ai_ask=None,
     pain_ai_ask=None,
@@ -85,36 +93,41 @@ def _make_agent(
             "location": "Dallas, TX",
             "website": "https://acme.com",
             "facts": [
-                {"claim": "Estimating services needed", "source_url": "https://acme.com", "source_type": "website", "confidence": "verified"},
+                source_fact(ACME_NEED, 'https://acme.com/about', source_type='website', source_note=''),
             ],
         }
 
+    company_fetch = make_fake_fetch(company_pages) if company_pages is not None else acme_fetch()
     company = CompanyResearcher(
         ai_ask=make_fake_ai(ai_response),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
-        refine_domain=make_fake_refine("acme.com"),
+        fetch_page=company_fetch,
+        refine_domain=make_fake_refine(company_refined_domain),
     )
+    company.research_deep = lambda domain, company_name, **kwargs: [
+        stored_fact(ACME_BID, "https://acme.com/bids"),
+        stored_fact(ACME_RFP, "https://acme.com/bids"),
+    ]
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({
             "person_name": "Jane Doe",
             "person_role": "Project Manager",
             "role_relevance": True,
             "bound": True,
-            "evidence": [{"claim": "Team page", "source_url": "https://acme.com/team", "source_type": "website", "confidence": "verified"}],
+            "evidence": [source_fact(JANE, 'https://acme.com/team', source_type='website', source_note='')],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({
         "needs_estimation": "yes",
         "signal": "Active bids",
         "reason": "Regularly bids",
-        "evidence": [{"claim": "Bid activity", "source_url": "https://acme.com/bids", "source_type": "website", "confidence": "verified"}],
+        "evidence": [source_fact(ACME_BID, 'https://acme.com/bids', source_type='website', source_note='')],
         "timing_window": "now",
         "timing_reason": "Q1 season",
-        "timing_events": [{"claim": "RFP open", "source_url": "", "source_type": "inferred", "confidence": "unverified"}],
+        "timing_events": [source_fact(ACME_RFP, "https://acme.com/bids")],
     }))
     scorer = LeadScorer(ai_ask=make_fake_ai({
         "fit": "Strong fit — active GC",
@@ -195,16 +208,16 @@ def test_junk_placeholder_domain_rejected_before_any_research():
     company = CompanyResearcher(
         ai_ask=make_fake_ai({}),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("example.com"),
     )
     company.research_with_domain = lambda *a, **k: calls.__setitem__("research", calls["research"] + 1)
 
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({}),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({}))
     agent = AILeadResearchAgent(
@@ -230,16 +243,16 @@ def test_junk_file_extension_domain_rejected_before_any_research():
     company = CompanyResearcher(
         ai_ask=make_fake_ai({}),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("hittcontracting.com"),
     )
     company.research_with_domain = lambda *a, **k: calls.__setitem__("research", calls["research"] + 1)
 
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({}),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({}))
     agent = AILeadResearchAgent(
@@ -274,17 +287,17 @@ def test_dead_domain_skips_before_any_research():
     company = CompanyResearcher(
         ai_ask=make_fake_ai({}),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("deadcoyote.com"),
     )
     # Spy: the company lane must never run once the dead domain is caught.
     company.research_with_domain = lambda *a, **k: calls.__setitem__("research", calls["research"] + 1)
 
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({}),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({}))
     agent = AILeadResearchAgent(
@@ -314,19 +327,19 @@ def test_construction_context_threaded_to_company_research():
             "facts": [],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     company.research_with_domain = lambda email, domain, **kw: seen.__setitem__("kw", kw)
 
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({
             "person_name": "Jane Doe", "person_role": "Owner", "role_relevance": True, "bound": True,
-            "evidence": [{"claim": "Owner", "source_url": "https://acme.com/about", "source_type": "about_page", "confidence": "verified"}],
+            "evidence": [source_fact(JANE_OWNER, 'https://acme.com/about', source_type='about_page', source_note='')],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({
         "needs_estimation": "yes", "signal": "", "reason": "", "evidence": [],
@@ -351,17 +364,17 @@ def test_company_ai_failure_still_runs_pipeline():
     company = CompanyResearcher(
         ai_ask=lambda p: (_ for _ in ()).throw(RuntimeError("AI down")),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({
             "person_name": "Jane", "person_role": "PM", "role_relevance": True, "bound": True,
             "evidence": [{"claim": "Found", "source_url": "https://acme.com", "source_type": "website", "confidence": "verified"}],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({
         "needs_estimation": "yes", "signal": "", "reason": "", "evidence": [],
@@ -391,10 +404,10 @@ def test_person_ai_failure_still_scores():
     agent = _make_agent()
     # Override person to fail
     agent._person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=lambda p: (_ for _ in ()).throw(RuntimeError("person AI down")),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     dossier = agent.research("jane@acme.com", "acme.com")
     # Person AI failed gracefully → partial person data
@@ -425,10 +438,10 @@ def test_deep_research_recorded_even_when_empty():
             "industry": "General Contractor",
             "location": "Dallas, TX",
             "website": "https://acme.com",
-            "facts": [{"claim": "GC", "source_url": "https://acme.com/about", "source_type": "about_page", "confidence": "verified"}],
+            "facts": [source_fact(ACME_BUSINESS, 'https://acme.com/about', source_type='about_page', source_note='')],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     # Spy on research_deep so the real multi-key lane is NOT invoked
@@ -438,13 +451,13 @@ def test_deep_research_recorded_even_when_empty():
     assert original is not None  # sanity: method existed
 
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({
             "person_name": "Jane Doe", "person_role": "Owner", "role_relevance": True, "bound": True,
-            "evidence": [{"claim": "Owner", "source_url": "https://acme.com/about", "source_type": "about_page", "confidence": "verified"}],
+            "evidence": [source_fact(JANE_OWNER, 'https://acme.com/about', source_type='about_page', source_note='')],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({
         "needs_estimation": "yes", "signal": "", "reason": "", "evidence": [],
@@ -478,10 +491,10 @@ def test_deep_research_fires_without_bound_person():
             "industry": "General Contractor",
             "location": "Dallas, TX",
             "website": "https://acme.com",
-            "facts": [{"claim": "GC", "source_url": "https://acme.com/about", "source_type": "about_page", "confidence": "verified"}],
+            "facts": [source_fact(ACME_BUSINESS, 'https://acme.com/about', source_type='about_page', source_note='')],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     deep_calls = {"n": 0}
@@ -493,14 +506,14 @@ def test_deep_research_fires_without_bound_person():
     # Person stage returns NO decision-maker (bound=False) — the old gate would
     # have skipped deep research here.
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({
             "person_name": "", "person_role": "", "role_relevance": False,
             "bound": False,
             "evidence": [],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({
         "needs_estimation": "no", "signal": "", "reason": "", "evidence": [],
@@ -531,10 +544,10 @@ def test_deep_research_still_gated_off_on_off_vertical():
             "industry": "Telecommunications",
             "location": "Dallas, TX",
             "website": "https://acme.com",
-            "facts": [],
+            "facts": [source_fact("Acme Fiber is a Telecommunications company; it supplies fiber equipment.", "https://acme.com/about")],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=make_fake_fetch({"https://acme.com": "<html>Acme Fiber</html>", "https://acme.com/about": "<html>Acme Fiber is a Telecommunications company; it supplies fiber equipment.</html>"}),
         refine_domain=make_fake_refine("acme.com"),
     )
     deep_calls = {"n": 0}
@@ -544,13 +557,13 @@ def test_deep_research_still_gated_off_on_off_vertical():
         deep_calls.__setitem__("n", deep_calls["n"] + 1) or []
     )
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({
             "person_name": "Jane Doe", "person_role": "Owner", "role_relevance": True, "bound": True,
-            "evidence": [{"claim": "Owner", "source_url": "https://acme.com/about", "source_type": "about_page", "confidence": "verified"}],
+            "evidence": [source_fact(JANE_OWNER, 'https://acme.com/about', source_type='about_page', source_note='')],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=acme_fetch(),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({
         "needs_estimation": "no", "signal": "", "reason": "", "evidence": [],
@@ -589,25 +602,20 @@ def _counting_search(results=None):
 
 
 def _acme_pages():
-    """Readable homepage pages for acme.com (the default fake only serves
-    example.com — an unreadable homepage makes pre_verdict return None)."""
-    return make_fake_fetch({
-        "https://acme.com": "<html><body>Acme</body></html>",
-        "https://acme.com/about": "<html><body>About Acme</body></html>",
-    })
+    """Readable, explicitly sourced construction pages."""
+    return acme_fetch()
 
 
 def _agent_with_company(company):
     """Full agent (kept-lead lanes faked) around a custom company researcher."""
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({
             "person_name": "Jane Doe", "person_role": "PM",
             "role_relevance": True, "bound": True,
-            "evidence": [{"claim": "Team page", "source_url": "https://acme.com/team",
-                          "source_type": "website", "confidence": "verified"}],
+            "evidence": [source_fact(JANE, 'https://acme.com/team', source_type='website', source_note='')],
         }),
-        search=make_fake_search(), fetch_page=make_fake_fetch(),
+        search=make_fake_search(), fetch_page=acme_fetch(),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({
         "needs_estimation": "yes", "signal": "Active", "reason": "Bids",
@@ -634,14 +642,14 @@ def test_pre_verdict_no_skips_all_search_queries():
         ai_calls["n"] += 1
         return json.dumps({
             "company_name": "Acme Software",
-            "industry": "Software",
+            "industry": "Software", "facts": [source_fact(SOFTWARE, "https://acme.com/about")],
             "is_our_client": "no",
             "client_reason": "Software company, not a bidding contractor.",
         })
 
     search, calls = _counting_search()
     company = CompanyResearcher(
-        ai_ask=fake_ai, search=search, fetch_page=_acme_pages(),
+        ai_ask=fake_ai, search=search, fetch_page=software_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     agent = _agent_with_company(company)
@@ -665,14 +673,13 @@ def test_pre_verdict_unsure_falls_through_to_full_research():
             return json.dumps({
                 "company_name": "Acme Construction",
                 "industry": "General Contractor",
-                "is_our_client": "unsure", "client_reason": "Pages are generic.",
+                "is_our_client": "unsure", "client_reason": "Pages are generic.", "facts": [],
             })
         return json.dumps({
             "company_name": "Acme Construction", "industry": "General Contractor",
             "location": "Dallas, TX", "website": "https://acme.com",
             "is_our_client": "yes", "client_reason": "Active GC.",
-            "facts": [{"claim": "Bids on projects", "source_url": "https://acme.com/about",
-                       "source_type": "about_page", "confidence": "verified"}],
+            "facts": [source_fact(ACME_BUSINESS, 'https://acme.com/about', source_type='about_page', source_note='')],
         })
 
     search, calls = _counting_search()
@@ -691,15 +698,14 @@ def test_pre_verdict_unsure_falls_through_to_full_research():
 def test_pre_verdict_unreadable_homepage_falls_through():
     """No readable pages → pre_verdict returns None → the old behavior,
     unchanged (the default fake fetch serves only example.com)."""
-    search, calls = _counting_search()
+    search, calls = _counting_search([{ "url": "https://acme.com/about", "title": "Acme Construction", "snippet": ACME_BUSINESS }])
     company = CompanyResearcher(
         ai_ask=make_fake_ai({
             "company_name": "Acme Construction", "industry": "General Contractor",
             "location": "Dallas, TX", "website": "https://acme.com",
-            "facts": [{"claim": "General contractor in Dallas", "source_url": "https://acme.com/about",
-                       "source_type": "about_page", "confidence": "verified"}],
+            "facts": [source_fact(ACME_BUSINESS, 'https://acme.com/about', source_type='about_page', source_note='')],
         }),
-        search=search, fetch_page=make_fake_fetch(),  # example.com only
+        search=search, fetch_page=make_fake_fetch({}),  # example.com only
         refine_domain=make_fake_refine("acme.com"),
     )
     agent = _agent_with_company(company)
@@ -719,14 +725,14 @@ def test_pre_verdict_kill_switch(monkeypatch):
     def fake_ai(_prompt):
         ai_calls["n"] += 1
         return json.dumps({
-            "company_name": "Acme Software", "industry": "Software",
+            "company_name": "Acme Software", "industry": "Software", "facts": [source_fact(SOFTWARE, "https://acme.com/about")],
             "is_our_client": "no", "client_reason": "Software.",
-            "facts": [],
+
         })
 
     search, calls = _counting_search()
     company = CompanyResearcher(
-        ai_ask=fake_ai, search=search, fetch_page=_acme_pages(),
+        ai_ask=fake_ai, search=search, fetch_page=software_fetch(),
         refine_domain=make_fake_refine("acme.com"),
     )
     agent = _agent_with_company(company)

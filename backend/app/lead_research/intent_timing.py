@@ -15,7 +15,8 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Callable, Protocol
+from datetime import datetime, timezone
+from typing import Any, Protocol
 
 from app.lead_research.models import AIEvidence, CompanyProfile, IntentAssessment, PersonFindings, TimingAssessment
 from app.lead_research.prompts import intent_timing_prompt
@@ -55,6 +56,7 @@ def _dict_to_evidence(d: dict[str, Any]) -> AIEvidence:
         source_type=d.get("source_type", ""),
         confidence=d.get("confidence", "unverified"),
         source_note=d.get("source_note", ""),
+        source_quote=d.get("source_quote", ""),
     )
 
 
@@ -74,8 +76,8 @@ class IntentTimingAnalyzer:
 
     def _get_ai_ask(self) -> AIAskFn:
         if self._ai_ask is None:
-            from app.ai.gateway import AIGateway
-            self._ai_ask = AIGateway().ask
+            from app.ai.structured import JSONAsk
+            self._ai_ask = JSONAsk()
         return self._ai_ask
 
     def analyze(
@@ -100,7 +102,8 @@ class IntentTimingAnalyzer:
 
         ai_fn = self._get_ai_ask()
         try:
-            raw = ai_fn(prompt)
+            from app.lead_research.research_json import research_response
+            raw = research_response(ai_fn, prompt, "intent")
         except Exception as exc:
             logger.error("AI call failed for %s: %s", email, exc)
             return (
@@ -137,6 +140,40 @@ class IntentTimingAnalyzer:
         events = guard_evidence_location(
             [_dict_to_evidence(e) for e in data.get("timing_events", []) if isinstance(e, dict)]
         )
+        from app.lead_research.grounding import ground_evidence
+        sources: dict[str, str] = {}
+        for item in company.facts + person.evidence:
+            if item.confidence == "verified" and item.verification_method == "source_text" and item.source_quote:
+                sources[item.source_url] = sources.get(item.source_url, "") + "\n" + item.source_quote
+        evidence = ground_evidence(evidence, sources)
+        events = ground_evidence(events, sources)
+        if data.get("needs_estimation") in {"yes", "no"} and not any(
+            item.confidence == "verified" for item in evidence
+        ):
+            data["needs_estimation"] = "unknown"
+            data["signal"] = ""
+            data["reason"] = "No source-backed evidence supports a buying-intent assessment"
+        if data.get("timing_window") in {"now", "soon", "later"} and not any(
+            event.confidence == "verified" for event in events
+        ):
+            data["timing_window"] = "unknown"
+            data["timing_reason"] = "No source-backed timing event supports a buying window"
+        elif data.get("timing_window") in {"now", "soon", "later"}:
+            dates = []
+            for event in events:
+                if event.confidence != "verified":
+                    continue
+                for value in re.findall(r"\b\d{4}-\d{2}-\d{2}\b|\b[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}\b",
+                                        event.claim + " " + event.source_quote):
+                    for pattern in ["%Y-%m-%d", "%b %d %Y", "%B %d %Y", "%b %d, %Y", "%B %d, %Y"]:
+                        try:
+                            dates.append(datetime.strptime(value, pattern).date())
+                            break
+                        except ValueError:
+                            pass
+            if not dates or max(dates) < datetime.now(timezone.utc).date():
+                data["timing_window"] = "unknown"
+                data["timing_reason"] = "No current dated source event supports a buying window"
 
         intent = IntentAssessment(
             needs_estimation=data.get("needs_estimation", "unknown"),
@@ -176,7 +213,7 @@ class IntentTimingAnalyzer:
             lines.append("\nCompany facts:")
             for f in company.facts:
                 prefix = "[verified]" if f.confidence == "verified" else "[unverified]"
-                lines.append(f"  {prefix} {f.claim}")
+                lines.append(f"  {prefix} {f.claim} (source: {f.source_url}; quote: {f.source_quote})")
 
         # Person findings
         if person.name:
@@ -185,9 +222,10 @@ class IntentTimingAnalyzer:
             lines.append(f"  Bound to email: {person.bound}")
         elif person.evidence:
             lines.append("\nPerson: not conclusively identified")
+        if person.evidence:
             for e in person.evidence:
                 prefix = "[verified]" if e.confidence == "verified" else "[unverified]"
-                lines.append(f"  {prefix} {e.claim}")
+                lines.append(f"  {prefix} {e.claim} (source: {e.source_url}; quote: {e.source_quote})")
 
         if not lines:
             return "(no facts available)"

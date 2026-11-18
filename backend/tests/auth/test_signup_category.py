@@ -1,10 +1,10 @@
-"""P3 — the signup category question (auth domain).
+"""P3 â€” the signup category question (auth domain).
 
 * ``UserStore.create(category=...)`` persists the vertical answer; anything
   that is not emails/phones/both falls back to both (a bad client payload
   can never lock an account out of everything).
 * Existing DBs gain the column via the guarded additive ALTER with default
-  ``both`` — nobody loses access they already had.
+  ``both`` â€” nobody loses access they already had.
 * The signup endpoint accepts + returns the category; login and /me expose
   it; the JWT carries it as a claim the frontend decodes.
 """
@@ -47,20 +47,20 @@ def client(tmp_path, monkeypatch):
 
 def test_create_persists_category(tmp_path):
     store = UserStore(db_path=str(tmp_path / "u.db"))
-    assert store.create("a", "a@x.com", "pw1234", category="phones").category \
+    assert store.create("a", "a@x.com", "Rainy mountains at sunrise!", category="phones").category \
         == "phones"
     assert store.get_by_username("a").category == "phones"
 
 
 def test_create_defaults_and_falls_back_to_both(tmp_path):
     store = UserStore(db_path=str(tmp_path / "u.db"))
-    assert store.create("d", "d@x.com", "pw1234").category == "both"
-    assert store.create("bad", "bad@x.com", "pw1234", category="gold").category \
+    assert store.create("d", "d@x.com", "Rainy mountains at sunrise!").category == "both"
+    assert store.create("bad", "bad@x.com", "Rainy mountains at sunrise!", category="gold").category \
         == "both"
 
 
 def test_existing_db_migrates_to_both(tmp_path):
-    """A pre-P3 users.db (no category column) migrates additively — every
+    """A pre-P3 users.db (no category column) migrates additively â€” every
     existing account keeps full access (both)."""
     import sqlite3
 
@@ -88,7 +88,7 @@ def test_existing_db_migrates_to_both(tmp_path):
 
 def test_signup_accepts_and_returns_category(client):
     res = client.post("/api/v1/auth/signup", json={
-        "username": "catphone", "email": "cp@x.com", "password": "pw1234",
+        "username": "catphone", "email": "cp@x.com", "password": "Rainy mountains at sunrise!",
         "name": "Cat Phone", "category": "phones",
     })
     assert res.status_code == 201
@@ -100,18 +100,18 @@ def test_signup_accepts_and_returns_category(client):
 
 def test_signup_defaults_to_both(client):
     res = client.post("/api/v1/auth/signup", json={
-        "username": "catboth", "email": "cb@x.com", "password": "pw1234",
+        "username": "catboth", "email": "cb@x.com", "password": "Rainy mountains at sunrise!",
     })
     assert res.json()["category"] == "both"
 
 
 def test_login_and_me_expose_category(client):
     client.post("/api/v1/auth/signup", json={
-        "username": "catmail", "email": "cm@x.com", "password": "pw1234",
+        "username": "catmail", "email": "cm@x.com", "password": "Rainy mountains at sunrise!",
         "category": "emails",
     })
     login = client.post("/api/v1/auth/login", json={
-        "username": "catmail", "password": "pw1234",
+        "username": "catmail", "password": "Rainy mountains at sunrise!",
     })
     assert login.json()["category"] == "emails"
     me = client.get("/api/v1/auth/me", headers={

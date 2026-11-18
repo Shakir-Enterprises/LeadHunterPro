@@ -13,6 +13,10 @@ not an error), the E3->E4 campaign_sends migration, and the HTTP contract
 
 from __future__ import annotations
 
+from tests.fixtures.campaign_answer import (
+    SAMPLE_OFFER, grounded_dossier, composer_answer,
+)
+
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -33,11 +37,18 @@ from app.main import app
 from tests.campaigns.test_campaigns import (
     NOW,
     Clock,
-    _dossier,
+    _dossier as _legacy_dossier,
     _http_error,
 )
 
 READONLY = "https://www.googleapis.com/auth/gmail.readonly"
+
+
+NOW = NOW.replace(hour=16, minute=0, second=0, microsecond=0)
+
+
+def _dossier(email, company="Acme Corp", person="Jane Smith"):
+    return grounded_dossier(_legacy_dossier(email, company=company, person=person))
 
 
 def _setup(tmp_path, monkeypatch, *, clock: Clock | None = None,
@@ -65,6 +76,10 @@ def _setup(tmp_path, monkeypatch, *, clock: Clock | None = None,
                         scopes=scopes)
     account_id = email_store.list_for_user(user.id)[0]["id"]
 
+    # Queue timestamps and the scheduler share the same controlled clock.
+    import app.campaigns.store as campaign_store_module
+    task_clock = clock or Clock(NOW)
+    monkeypatch.setattr(campaign_store_module, "_now", lambda: _iso(task_clock()))
     campaign_store = CampaignStore(db_path=str(tmp_path / "campaigns.db"))
     monkeypatch.setattr(campaigns_api, "get_campaign_store",
                         lambda: campaign_store)
@@ -81,10 +96,9 @@ def _setup(tmp_path, monkeypatch, *, clock: Clock | None = None,
 
     sched = CampaignScheduler(
         campaign_store, email_store, lead_store,
-        clock=clock or Clock(), rng=lambda a, b: b,  # always the max gap
+        clock=task_clock, rng=lambda a, b: b,  # always the max gap
         reply_interval_s=0,   # every pass checks (tests control time)
-        ai_ask=ai_ask or (lambda _prompt: '{"subject":"Re: Sample estimate",'
-                         '"body":"I can share a short estimate sample for your review."}'),
+        ai_ask=ai_ask or composer_answer,
     )
     return {"client": client, "user": user, "email_store": email_store,
             "account_id": account_id, "store": campaign_store,
@@ -113,7 +127,7 @@ def test_own_list_researches_recipient_and_uses_sender_profile(tmp_path, monkeyp
     prompts = []
     ctx = _setup(tmp_path, monkeypatch, ai_ask=lambda prompt: (
         prompts.append(prompt) or
-        '{"subject":"Project estimates","body":"We can prepare a sample estimate for your review."}'
+        composer_answer(prompt)
     ))
     email = "joel@builder.example"
     researched = []
@@ -124,13 +138,15 @@ def test_own_list_researches_recipient_and_uses_sender_profile(tmp_path, monkeyp
 
         def research(self, address, domain):
             researched.append((address, domain))
-            return _dossier(address)
+            dossier = _legacy_dossier(address, company="Builder Construction", person="Joel Builder")
+            dossier.domain = dossier.refined_domain = domain
+            return grounded_dossier(dossier)
 
     monkeypatch.setattr(scheduler_module, "LeadResearchService", ResearchServiceStub)
     monkeypatch.setattr(google, "send_gmail", lambda *_args, **_kwargs: {})
     campaign = ctx["store"].create(
         ctx["user"].id, account_id=ctx["account_id"], name="My list",
-        subject="Introduce our service", body="Offer a sample estimate",
+        subject="Introduce our service", body=SAMPLE_OFFER,
         emails=[email], start_at=_iso(NOW - timedelta(minutes=1)),
         ai_compose=True, ai_signature="Usman\nThe Best Estimator LLC",
         audience_source="own_list",
@@ -148,6 +164,11 @@ def test_own_list_researches_recipient_and_uses_sender_profile(tmp_path, monkeyp
     assert ctx["leads"].get(email) is not None
     assert "The Best Estimator LLC provides material takeoffs" in prompts[0]
     assert ctx["store"].get(campaign["id"], ctx["user"].id)["sender_profile"]
+    draft = ctx["store"].get_draft(campaign["id"], email, 0, include_metadata=True)
+    assert draft["metadata"]["qa_passed"] is True
+    assert draft["metadata"]["generation_method"] == "ai"
+    assert draft["metadata"]["source_quote"]
+    assert draft["metadata"]["fact_id"]
 
 
 def test_own_list_api_requires_company_details_for_ai(tmp_path, monkeypatch):
@@ -324,8 +345,8 @@ def test_scheduler_followup_sends_after_days(tmp_path, monkeypatch):
     ctx["sched"]._clock.advance(86400 + 8 * 60)
     ctx["sched"].run_once()
     assert len(sent_calls) == 2
-    assert sent_calls[1]["subject"] == "Sample estimate"
-    assert "estimate sample" in sent_calls[1]["body"]
+    assert sent_calls[1]["subject"] == "Acme Corp estimating"
+    assert "following up" in sent_calls[1]["body"]
 
     # Drained: campaign completed, lead CRM carries the follow-up note.
     assert ctx["store"].get(c["id"], ctx["user"].id)["status"] == "completed"
@@ -339,15 +360,15 @@ def test_ai_followup_needs_only_timing_and_keeps_sender_signature(tmp_path, monk
 
     def ask(prompt):
         prompts.append(prompt)
-        return ('{"subject":"Re: Takeoff support",'
-                '"body":"I can share a short takeoff sample for your review."}')
+        return composer_answer(prompt, subject="Takeoff support for bids")
 
     ctx = _setup(tmp_path, monkeypatch, ai_ask=ask)
     ctx["leads"].save(_dossier("jane@acme.com"))
     campaign = ctx["store"].create(
         ctx["user"].id, account_id=ctx["account_id"],
         name="Estimate support", subject="Takeoff support",
-        body="Hi Jane,\n\nWe prepare quantity takeoffs.\n\nBest regards,\nSender Name",
+        body="Hi Jane,\n\nWe prepare quantity takeoffs. " + SAMPLE_OFFER + "\n\nBest regards,\nSender Name",
+        ai_compose=True,
         emails=["jane@acme.com"], start_at=_iso(NOW - timedelta(minutes=1)),
         followups=[{"after_days": 3, "subject": "", "body": ""}],
     )
@@ -358,10 +379,16 @@ def test_ai_followup_needs_only_timing_and_keeps_sender_signature(tmp_path, monk
     ctx["sched"]._clock.advance(3 * 86400 + 8 * 60)
     ctx["sched"].run_once()
     assert len(sent) == 2
-    assert sent[1]["subject"] == "Takeoff support"
+    assert sent[1]["subject"] == "Takeoff support for bids"
     assert "Best regards,\nSender Name" in sent[1]["body"]
     assert sent[1]["body"].endswith("reply Unsubscribe and we'll stop.")
     assert "We prepare quantity takeoffs" in prompts[0]
+    assert any('"message_number": 2' in prompt for prompt in prompts)
+    for step in [0, 1]:
+        draft = ctx["store"].get_draft(campaign["id"], "jane@acme.com", step, include_metadata=True)
+        assert draft["metadata"]["qa_passed"] is True
+        assert draft["metadata"]["generation_method"] == "ai"
+        assert draft["metadata"]["source_quote"]
     assert ctx["store"].get(campaign["id"], ctx["user"].id)["status"] == "completed"
 
 

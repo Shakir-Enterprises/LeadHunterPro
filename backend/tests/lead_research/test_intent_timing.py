@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from tests.fixtures.research_source_support import (
+    source_fact, stored_fact,
+)
+
 import json
 
 from app.lead_research.intent_timing import IntentTimingAnalyzer
@@ -24,13 +28,16 @@ def _good_ai_intent_response():
         "timing_window": "now",
         "timing_reason": "Q1 bid season active, multiple RFPs open",
         "timing_events": [
-            {"claim": "RFP deadline Feb 15 2026", "source_url": "https://txdot.gov/rfp/2026-01", "source_type": "directory", "confidence": "verified"},
+            {"claim": "RFP deadline Dec 15 2099", "source_url": "https://txdot.gov/rfp/2026-01", "source_type": "directory", "confidence": "verified"},
         ],
     }
 
 
 def _company(**kwargs):
-    defaults = dict(name="Acme Construction", industry="General Contractor", location="Dallas, TX", website="https://acme.com")
+    defaults = dict(name="Acme Construction", industry="General Contractor", location="Dallas, TX", website="https://acme.com", facts=[
+        stored_fact("Acme Construction Bid on Highway 290 project.", "https://txdot.gov/bids"),
+        stored_fact("Acme Construction has an RFP deadline Dec 15 2099.", "https://txdot.gov/rfp/2026-01"),
+    ])
     defaults.update(kwargs)
     return CompanyProfile(**defaults)
 
@@ -67,13 +74,13 @@ def test_happy_path_no_intent():
         "needs_estimation": "no",
         "signal": "Residential only, no bidding",
         "reason": "Company does residential work, no commercial bidding",
-        "evidence": [],
+        "evidence": [source_fact("Res Home does no commercial bidding.", "https://res.com/about")],
         "timing_window": "unknown",
         "timing_reason": "Not applicable — no estimation need",
         "timing_events": [],
     }
     analyzer = IntentTimingAnalyzer(ai_ask=lambda p: json.dumps(response))
-    intent, timing = analyzer.analyze("x@res.com", _company(name="Res Home", industry="Residential"), _person(name="", bound=False))
+    intent, timing = analyzer.analyze("x@res.com", _company(name="Res Home", industry="Residential", facts=[stored_fact("Res Home does no commercial bidding.", "https://res.com/about")]), _person(name="", bound=False))
 
     assert intent.needs_estimation == "no"
     assert timing.window == "unknown"
@@ -117,7 +124,7 @@ def test_ai_returns_garbage():
     intent, timing = analyzer.analyze("x@acme.com", _company(), _person())
 
     assert intent.needs_estimation == "unknown"
-    assert "unparseable" in intent.reason.lower()
+    assert "failed" in intent.reason.lower()
     assert timing.window == "unknown"
 
 
@@ -222,7 +229,7 @@ def test_bare_root_verified_intent_evidence_demoted():
         ],
     }
     analyzer = IntentTimingAnalyzer(ai_ask=lambda p: json.dumps(response))
-    intent, timing = analyzer.analyze("x@acme.com", _company(), _person())
+    intent, timing = analyzer.analyze("x@acme.com", _company(facts=[stored_fact("Acme Construction is Hiring estimators.", "https://acme.com", source_type="homepage"), stored_fact("Acme Construction Opened roles on Dec 15 2099.", "https://acme.com/careers")]), _person())
 
     assert intent.evidence[0].confidence == "unverified"
     assert intent.evidence[0].source_note == "source location not reported"

@@ -1,3 +1,6 @@
+import { DialogSurface } from "../components/DialogSurface";
+import { SendingPolicyNotice, useSendingPolicy } from "../components/SendingPolicyStatus";
+import "../styles/outreach.css";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -22,7 +25,8 @@ import {
 import { ApiError, api, googleAuthorizeUrl } from "../api/client";
 import { CopyButton } from "../components/CopyButton";
 import { PageHeader } from "../components/PageHeader";
-import type { EmailAccount, GmailMessage } from "../types";
+import { replyRecipient } from "../lib/mailCompose";
+import type { EmailAccount, GmailMessage, GmailMessagePage } from "../types";
 
 const INPUT =
   "w-full bg-white/[0.04] border border-white/5 rounded-lg px-3.5 py-2.5 text-[13px] text-slate-300 placeholder:text-slate-500 outline-none focus:ring-2 focus:ring-indigo-500/40";
@@ -71,6 +75,8 @@ function fmtSize(bytes: number): string {
 /** What a Reply pre-fills — the threading headers make it land in the
  * recipient's (and this) thread properly. */
 interface ComposeDraft {
+  account_id: number;
+  account_email: string;
   to: string;
   cc: string;
   bcc: string;
@@ -81,8 +87,9 @@ interface ComposeDraft {
   mode: "new" | "reply" | "forward";
 }
 
-function emptyDraft(): ComposeDraft {
+function emptyDraft(account_id: number, account_email: string): ComposeDraft {
   return {
+    account_id, account_email,
     to: "", cc: "", bcc: "", subject: "", body: "",
     in_reply_to: "", references: "", mode: "new",
   };
@@ -113,6 +120,7 @@ export default function EmailInbox() {
   const accounts = useQuery({
     queryKey: ["email-accounts"],
     queryFn: () => api.emailAccounts(),
+    select: (list: EmailAccount[]) => list.filter((item) => item.provider === "google"),
   });
   const gmailStatus = useQuery({
     queryKey: ["gmail-status"],
@@ -124,13 +132,16 @@ export default function EmailInbox() {
     queryKey: ["gmail-mode"],
     queryFn: () => api.gmailMode(),
   });
-  const inboxEnabled = mode.data?.inbox_enabled !== false;
+  const inboxEnabled = mode.data?.inbox_enabled === true && !mode.isError;
+  const sendingPolicy = useSendingPolicy();
 
   // Auto-select the first connected account once the list lands.
   useEffect(() => {
-    if (accountId === null && accounts.data && accounts.data.length > 0) {
+    if (accounts.data && !accounts.data.some((item) => item.id === accountId)) {
       const first = accounts.data.find((a) => a.status === "connected") ?? accounts.data[0];
-      setAccountId(first.id);
+      setAccountId(first?.id ?? null);
+      setTokens([""]);
+      setOpenId(null);
     }
   }, [accounts.data, accountId]);
 
@@ -139,6 +150,11 @@ export default function EmailInbox() {
     [accounts.data, accountId],
   );
   const needsReconnect = account !== undefined && account.status !== "connected";
+  const canRead = account?.status === "connected" && Boolean(account.scopes.includes("gmail.readonly"));
+  const canModify = account?.status === "connected" && Boolean(account.scopes.includes("gmail.modify"));
+  const canSend = account?.status === "connected" && Boolean(account.scopes.includes("gmail.send"));
+  const draftAccount = accounts.data?.find((item) => item.id === draft?.account_id);
+  const draftCanSend = inboxEnabled && sendingPolicy.allowed && draftAccount?.status === "connected" && draftAccount.scopes.includes("gmail.send");
 
   // Folder/search resets the token stack and closes the reading pane.
   function resetView() {
@@ -156,14 +172,22 @@ export default function EmailInbox() {
         q: searchQ,
         page_token: pageToken,
       }),
-    enabled: inboxEnabled && accountId !== null,
+    enabled: inboxEnabled && canRead && accountId !== null,
   });
 
   const message = useQuery({
     queryKey: ["gmail-message", accountId, openId],
     queryFn: () => api.gmailMessage(accountId!, openId!),
-    enabled: inboxEnabled && accountId !== null && openId !== null,
+    enabled: inboxEnabled && canRead && accountId !== null && openId !== null,
   });
+
+  useEffect(() => {
+    const opened = message.data;
+    if (!opened || openId === null) return;
+    queryClient.setQueriesData<GmailMessagePage>({ queryKey: ["gmail-messages", accountId] }, (current) => current
+      ? { ...current, messages: current.messages.map((item) => item.id === opened.id ? { ...item, unread: opened.unread } : item) }
+      : current);
+  }, [message.data, openId, accountId, queryClient]);
 
   function goOlder() {
     const next = page.data?.next_page_token;
@@ -198,7 +222,7 @@ export default function EmailInbox() {
   const send = useMutation({
     mutationFn: (d: ComposeDraft) =>
       api.gmailSend({
-        account_id: accountId!,
+        account_id: d.account_id,
         to: d.to,
         cc: d.cc,
         bcc: d.bcc,
@@ -209,7 +233,7 @@ export default function EmailInbox() {
       }),
     onSuccess: (r) => {
       setDraft(null);
-      setBanner({ ok: true, text: `Sent to ${displayAddress(r.to)}.` });
+      setBanner({ ok: true, text: r.sent ? `Sent to ${displayAddress(r.to)}.` : "Sending is in dry-run mode. No email was sent." });
       if (folder === "sent") refresh();
     },
     onError: (e) =>
@@ -242,9 +266,10 @@ export default function EmailInbox() {
     const h = m.headers;
     const refs = [h.references, h["message-id"]].filter(Boolean).join(" ");
     setDraft({
-      to: h.from,
+      account_id: accountId!, account_email: account!.email,
+      to: replyRecipient(h),
       cc: "", bcc: "",
-      subject: h.subject.startsWith("Re:") ? h.subject : `Re: ${h.subject}`,
+      subject: /^re:/i.test(h.subject) ? h.subject : `Re: ${h.subject}`,
       body: `\n\n---- On ${h.date || "(unknown date)"}, ${h.from || "sender"} wrote ----\n${m.text || m.snippet}`,
       in_reply_to: h["message-id"],
       references: refs,
@@ -255,8 +280,9 @@ export default function EmailInbox() {
 
   function startForward(m: GmailMessage) {
     setDraft({
+      account_id: accountId!, account_email: account!.email,
       to: "", cc: "", bcc: "",
-      subject: m.headers.subject.startsWith("Fwd:") ? m.headers.subject : `Fwd: ${m.headers.subject}`,
+      subject: /^fwd:/i.test(m.headers.subject) ? m.headers.subject : `Fwd: ${m.headers.subject}`,
       body: `\n\n---- Forwarded message ----\nFrom: ${m.headers.from}\nDate: ${m.headers.date}\nSubject: ${m.headers.subject}\n\n${m.text || m.snippet}`,
       in_reply_to: "", references: "",
       mode: "forward",
@@ -267,20 +293,24 @@ export default function EmailInbox() {
   // ================================================================= render
   if (accounts.isLoading) {
     return (
-      <div className="workspace-page flex h-full flex-col">
-        <PageHeader eyebrow="LeadHunter Pro" title="Email" subtitle="Loading your connected Gmail…" />
+      <div className="workspace-page mail-workspace flex h-full flex-col">
+        <PageHeader eyebrow="Outreach" title="Correspondence" subtitle="Loading your connected Gmail…" />
       </div>
     );
   }
 
-  // Honest empty state: no account connected yet.
-  if (!accounts.data || accounts.data.length === 0 || accountId === null) {
+  if (accounts.isError) {
+    return <div className="workspace-page mail-workspace"><PageHeader title="Correspondence" subtitle="Your connected Gmail conversations." /><div className="mail-empty-state" role="alert"><Mail size={28} aria-hidden="true" /><h2>Mailbox accounts could not be loaded</h2><p>Check the workspace connection and try again.</p><button type="button" className="secondary-action" onClick={() => void accounts.refetch()}>Try again</button></div></div>;
+  }
+
+  // Honest empty state: no Google mailbox connected yet.
+  if (!accounts.data || accounts.data.length === 0 || accountId === null || !account) {
     const configured = gmailStatus.data?.configured === true;
     return (
-      <div className="workspace-page page-focused flex h-full flex-col">
+      <div className="workspace-page mail-workspace page-focused flex h-full flex-col">
         <PageHeader
-          eyebrow="LeadHunter Pro"
-          title="Email"
+          eyebrow="Outreach"
+          title="Correspondence"
           subtitle="Your connected Gmail, inside LeadHunter Pro."
         />
         <div className="mt-6 ui-panel rounded-xl border border-white/5 bg-white/[0.02] p-6 text-[13px] text-slate-400">
@@ -290,7 +320,11 @@ export default function EmailInbox() {
             Connect your Gmail in Settings to browse, read, reply and export
             addresses from it right here.
           </p>
-          {configured ? (
+          {gmailStatus.isPending ? (
+            <p role="status">Checking Gmail connection availability…</p>
+          ) : gmailStatus.isError ? (
+            <p role="alert">Gmail connection availability could not be checked. <button type="button" className="min-h-11 underline" onClick={() => void gmailStatus.refetch()}>Try again</button></p>
+          ) : configured ? (
             <button
               onClick={() => {
                 window.location.href = googleAuthorizeUrl();
@@ -301,8 +335,7 @@ export default function EmailInbox() {
             </button>
           ) : (
             <p className="text-amber-300">
-              Gmail sign-in isn't configured on the server yet (GOOGLE_CLIENT_ID /
-              GOOGLE_CLIENT_SECRET) — see Settings.
+              Gmail connection is unavailable in this workspace. See Settings for connection details.
             </p>
           )}
         </div>
@@ -316,20 +349,21 @@ export default function EmailInbox() {
     // list/reading panes split whatever space is LEFT after the header,
     // account bar, export panel and folder tabs — no fixed
     // calc(100vh-…) guesses that break when a panel opens.
-    <div className="workspace-page inbox-page flex h-full flex-col">
+    <div className="workspace-page inbox-page mail-workspace flex h-full flex-col">
       {/* Title + account controls share ONE row: the old separate account
           bar left the whole top-right of the screen empty while the panes
           below fought for height. */}
-      <div className="flex shrink-0 flex-wrap items-end justify-between gap-x-4 gap-y-3">
+      <div className="outreach-page-header shrink-0">
         <PageHeader
-          eyebrow="LeadHunter Pro"
-          title="Email"
-          subtitle="Your connected Gmail — browse, reply, and export addresses."
+          eyebrow="Outreach"
+          title="Correspondence"
+          subtitle="Read the conversation, keep the context and write the next reply."
         />
         <div className="flex flex-wrap items-center gap-3 pb-1">
           {accounts.data.length > 1 ? (
             <div className="relative">
               <select
+                aria-label="Mailbox account"
                 value={accountId}
                 onChange={(e) => {
                   setAccountId(Number(e.target.value));
@@ -354,7 +388,8 @@ export default function EmailInbox() {
 
           {inboxEnabled && (
             <button
-              onClick={() => setDraft(emptyDraft())}
+              onClick={() => { send.reset(); setShowCc(false); setDraft(emptyDraft(accountId!, account.email)); }}
+              disabled={!canSend || send.isPending}
               className="rounded-lg bg-indigo-600 px-3.5 py-2 text-[13px] font-semibold text-white hover:bg-indigo-500"
             >
               Compose
@@ -371,8 +406,11 @@ export default function EmailInbox() {
         </div>
       </div>
 
+      {!draft && <SendingPolicyNotice policy={sendingPolicy} />}
+
       {banner && (
         <div
+          role={banner.ok ? "status" : "alert"}
           className={`mt-4 flex shrink-0 items-start justify-between gap-2.5 rounded-lg border px-4 py-3 text-[13px] ${
             banner.ok
               ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-300"
@@ -380,7 +418,7 @@ export default function EmailInbox() {
           }`}
         >
           <span>{banner.text}</span>
-          <button onClick={() => setBanner(null)} className="text-current/70 hover:text-current">
+          <button onClick={() => setBanner(null)} aria-label="Dismiss notice" className="text-current/70 hover:text-current">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -406,10 +444,12 @@ export default function EmailInbox() {
             Star, trash, archive and mark-unread are off for {account.email}
             (it was connected before those actions existed) —{" "}
             <a className="underline" href={googleAuthorizeUrl()}>reconnect it once</a>{" "}
-            to enable them. Reading, replying and exports work as they are.
+            to enable them.
           </span>
         </div>
       )}
+
+      {account.status === "connected" && (!canRead || !canSend) && <div role="status" className="mt-3 rounded-lg border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-[13px] text-amber-300">{!canRead ? "Mailbox reading permission is missing. " : ""}{!canSend ? "Sending permission is missing. " : ""}<a className="underline" href={googleAuthorizeUrl()}>Reconnect Gmail</a> to grant access.</div>}
 
       {/* Export panel — the single-click XLSX of addresses */}
       {exportOpen && (
@@ -481,10 +521,11 @@ export default function EmailInbox() {
             <button
               disabled={
                 exportXlsx.isPending ||
-                (exportRange === "custom" && (!exportFrom || !exportTo))
+                !canRead ||
+                (exportRange === "custom" && (!exportFrom || !exportTo || exportFrom > exportTo))
               }
               onClick={() => exportXlsx.mutate()}
-              className="flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-[13px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-[13px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
             >
               <Download className="w-4 h-4" />
               {exportXlsx.isPending ? "Exporting…" : "Download XLSX"}
@@ -505,7 +546,9 @@ export default function EmailInbox() {
         </div>
       )}
 
-      {!inboxEnabled && (
+      {mode.isPending && <p role="status" className="mt-3 text-[13px] text-slate-400">Checking mailbox availability…</p>}
+      {mode.isError && <div role="alert" className="mt-3 shrink-0 rounded-xl border border-rose-400/20 bg-rose-500/10 p-4 text-[13px] text-rose-300">Mailbox availability could not be checked. <button type="button" className="min-h-11 underline" onClick={() => void mode.refetch()}>Try again</button></div>}
+      {mode.data?.inbox_enabled === false && !mode.isError && (
         <div className="mt-3 shrink-0 ui-panel rounded-xl border border-white/5 bg-white/[0.02] p-6 text-[13px] text-slate-400">
           The Gmail inbox interface is currently disabled by the administrator.
           The address export above still works — use it to download your
@@ -516,10 +559,11 @@ export default function EmailInbox() {
       {inboxEnabled && (
         <>
       {/* Folder tabs + search */}
-      <div className="mt-3 flex shrink-0 flex-wrap items-center gap-2">
+      <div className="mail-folder-toolbar mt-5 flex shrink-0 flex-wrap items-center gap-2">
         {FOLDERS.map(({ key, label, icon: Icon }) => (
           <button
             key={key}
+            aria-pressed={folder === key}
             onClick={() => {
               setFolder(key);
               resetView();
@@ -548,7 +592,8 @@ export default function EmailInbox() {
             <input
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search — Gmail syntax (from:, has:attachment…)"
+              aria-label="Search this mailbox"
+              placeholder="Search mailbox…"
               className="w-full bg-white/[0.04] border border-white/5 rounded-lg pl-9 pr-3 py-2 text-[13px] text-slate-300 placeholder:text-slate-500 outline-none focus:ring-2 focus:ring-indigo-500/40 sm:w-80"
             />
           </div>
@@ -559,74 +604,48 @@ export default function EmailInbox() {
           whatever viewport height is left, and each scrolls on its own.
           Below lg (or whenever a message is open on a narrow screen) the
           two panes swap: list, or the open message with a Back button. */}
-      <div className="mt-3 grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(300px,360px)_1fr]">
+      <div className="mail-split-view mt-4 grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(300px,360px)_1fr]">
         <div
-          className={`min-h-0 overflow-hidden ui-panel rounded-xl border border-white/5 bg-white/[0.02] ${
+          className={`mail-message-list min-h-0 overflow-hidden ui-panel rounded-xl border border-white/5 bg-white/[0.02] ${
             openId ? "hidden lg:flex" : "flex"
           } flex-col`}
         >
+          <div className="mail-list-heading"><span>{FOLDERS.find((item) => item.key === folder)?.label}</span><small>{page.data ? `About ${page.data.total_estimate.toLocaleString()} messages` : "Your conversations"}</small></div>
           <div ref={listRef} className="min-h-0 flex-1 divide-y divide-white/5 overflow-y-auto">
             {page.isLoading && (
               <p className="p-4 text-[13px] text-slate-500">Loading messages…</p>
             )}
             {page.isError && (
-              <p className="p-4 text-[13px] text-rose-300">
+              <p role="alert" className="p-4 text-[13px] text-rose-300">
                 {page.error instanceof ApiError ? page.error.message : "Gmail could not be reached."}
+                <button type="button" onClick={() => void page.refetch()} className="ml-2 underline">Try again</button>
               </p>
             )}
             {page.data && page.data.messages.length === 0 && (
-              <p className="p-4 text-[13px] text-slate-500">
-                Nothing here{searchQ ? ` for “${searchQ}”` : ""}.
-              </p>
+              <div className="mail-list-empty" role="status">
+                <strong>{searchQ ? "No matching messages" : "This folder is empty"}</strong>
+                <p>{searchQ ? `Try a different search for “${searchQ}”, or return to this folder's messages.` : "Choose another folder to continue your conversations."}</p>
+                {searchQ && <button type="button" onClick={() => { setSearchInput(""); setSearchQ(""); resetView(); }}>Clear search</button>}
+              </div>
             )}
             {page.data?.messages.map((m) => (
-              <button
-                key={m.id}
-                onClick={() => setOpenId(m.id)}
-                className={`w-full text-left px-4 py-3 transition-colors ${
-                  openId === m.id ? "bg-indigo-500/10" : "hover:bg-white/[0.03]"
-                }`}
-              >
-                <div className="flex items-center gap-2">
-                  <span
-                    role="button"
-                    tabIndex={0}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      modify.mutate({
-                        message_id: m.id,
-                        add: m.starred ? [] : ["STARRED"],
-                        remove: m.starred ? ["STARRED"] : [],
-                      });
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") e.currentTarget.click();
-                    }}
-                    className="shrink-0"
-                    title={m.starred ? "Remove star" : "Add star"}
-                  >
-                    <Star
-                      className={`w-3.5 h-3.5 ${
-                        m.starred ? "text-amber-400 fill-amber-400" : "text-slate-600"
-                      }`}
-                    />
-                  </span>
-                  <span
-                    className={`truncate text-[13px] ${
-                      m.unread ? "text-white font-semibold" : "text-slate-300"
-                    }`}
-                  >
-                    {folder === "sent" ? `To: ${displayAddress(m.to)}` : displayAddress(m.from)}
-                  </span>
-                  <span className="ml-auto shrink-0 text-[11px] text-slate-500">
-                    {fmtDate(m.date)}
-                  </span>
-                </div>
-                <div className={`mt-0.5 truncate text-[12.5px] ${m.unread ? "text-slate-200 font-medium" : "text-slate-400"}`}>
-                  {m.subject || "(no subject)"}
-                </div>
-                <div className="mt-0.5 truncate text-[12px] text-slate-500">{m.snippet}</div>
-              </button>
+              <div key={m.id} className={`mail-message-row ${openId === m.id ? "is-selected" : ""} ${m.unread ? "is-unread" : ""}`}>
+                <button type="button" className="mail-star-button"
+                  aria-label={m.starred ? `Remove star from ${m.subject || "message"}` : `Star ${m.subject || "message"}`}
+                  aria-pressed={m.starred} disabled={modify.isPending || !canModify}
+                  onClick={() => modify.mutate({ message_id: m.id,
+                    add: m.starred ? [] : ["STARRED"], remove: m.starred ? ["STARRED"] : [] })}>
+                  <Star size={16} className={m.starred ? "text-amber-500 fill-amber-500" : "text-slate-400"} aria-hidden="true" />
+                </button>
+                <button type="button" className="mail-message-select" onClick={() => setOpenId(m.id)} aria-pressed={openId === m.id}>
+                  <div className="mail-message-meta">
+                    <span className="mail-message-sender">{folder === "sent" ? `To: ${displayAddress(m.to)}` : displayAddress(m.from)}</span>
+                    <time className="mail-message-date">{fmtDate(m.date)}</time>
+                  </div>
+                  <div className="mail-message-subject">{m.unread && <><span className="mail-unread-dot" aria-hidden="true" /><span className="sr-only">Unread: </span></>}<span className="mail-message-subject-text">{m.subject || "(no subject)"}</span></div>
+                  <p className="mail-message-snippet">{m.snippet}</p>
+                </button>
+              </div>
             ))}
           </div>
 
@@ -654,7 +673,7 @@ export default function EmailInbox() {
             the list from lg up. Its inner area scrolls; the pane itself
             fills the remaining column height. */}
         <div
-          className={`min-h-0 flex-col overflow-hidden ui-panel rounded-xl border border-white/5 bg-white/[0.02] ${
+          className={`mail-reading-pane min-h-0 flex-col overflow-hidden ui-panel rounded-xl border border-white/5 bg-white/[0.02] ${
             openId ? "flex" : "hidden lg:flex"
           }`}
         >
@@ -670,17 +689,18 @@ export default function EmailInbox() {
               </div>
             )}
             {!openId && (
-              <div className="h-full flex flex-col items-center justify-center text-slate-500 p-8">
+              <div className="mail-reading-empty h-full flex flex-col items-center justify-center text-slate-500 p-8">
                 <MailOpen className="w-8 h-8 mb-3 opacity-50" />
-                <p className="text-[13px]">Select a message to read it.</p>
+                <h2>A conversation belongs here.</h2><p>Choose a message to read the details, reply or plan your next step.</p>
               </div>
             )}
             {openId && message.isLoading && (
               <p className="p-4 text-[13px] text-slate-500">Loading message…</p>
             )}
             {openId && message.isError && (
-              <p className="p-4 text-[13px] text-rose-300">
+              <p role="alert" className="p-4 text-[13px] text-rose-300">
                 {message.error instanceof ApiError ? message.error.message : "The message could not be read."}
+                <button type="button" onClick={() => void message.refetch()} className="ml-2 underline">Try again</button>
               </p>
             )}
             {message.data && (
@@ -688,7 +708,7 @@ export default function EmailInbox() {
               {/* Header block */}
               <div className="flex items-start gap-3">
                 <div className="min-w-0 flex-1">
-                  <h2 className="text-[15px] font-semibold text-white break-words">
+                  <h2 className="mail-reading-subject text-[15px] font-semibold text-white break-words">
                     {message.data.headers.subject || "(no subject)"}
                   </h2>
                   <p className="mt-1 text-[12.5px] text-slate-400">
@@ -721,20 +741,23 @@ export default function EmailInbox() {
               </div>
 
               {/* Actions */}
-              <div className="mt-3 flex flex-wrap gap-2">
+              <div className="mail-reading-actions mt-3 flex flex-wrap gap-2">
                 <button
-                  onClick={() => startReply(message.data!)}
+                  disabled={!canSend || send.isPending}
+                  onClick={() => { send.reset(); startReply(message.data!); }}
                   className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-[12.5px] font-semibold text-white hover:bg-indigo-500"
                 >
                   <Reply className="w-3.5 h-3.5" /> Reply
                 </button>
                 <button
-                  onClick={() => startForward(message.data!)}
+                  disabled={!canSend || send.isPending}
+                  onClick={() => { send.reset(); startForward(message.data!); }}
                   className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-1.5 text-[12.5px] text-slate-300 hover:bg-white/[0.06]"
                 >
                   <Forward className="w-3.5 h-3.5" /> Forward
                 </button>
                 <button
+                  disabled={!canModify || modify.isPending}
                   onClick={() =>
                     modify.mutate({
                       message_id: message.data!.id,
@@ -750,6 +773,7 @@ export default function EmailInbox() {
                   {message.data.starred ? "Unstar" : "Star"}
                 </button>
                 <button
+                  disabled={!canModify || modify.isPending}
                   onClick={() =>
                     modify.mutate({
                       message_id: message.data!.id,
@@ -762,6 +786,7 @@ export default function EmailInbox() {
                   <MailOpen className="w-3.5 h-3.5" /> Mark unread
                 </button>
                 <button
+                  disabled={!canModify || modify.isPending}
                   onClick={() =>
                     modify.mutate({
                       message_id: message.data!.id,
@@ -774,6 +799,7 @@ export default function EmailInbox() {
                   <Archive className="w-3.5 h-3.5" /> Archive
                 </button>
                 <button
+                  disabled={!canModify || modify.isPending}
                   onClick={() =>
                     modify.mutate({
                       message_id: message.data!.id,
@@ -797,7 +823,7 @@ export default function EmailInbox() {
                   <iframe
                     title="Message body"
                     sandbox=""
-                    srcDoc={`<!doctype html><meta charset="utf-8"><style>body{font:13px/1.6 system-ui,sans-serif;color:#222;margin:0;padding:2px;word-wrap:break-word}img{max-width:100%}a{color:#4f46e5}</style>${message.data.html}`}
+                    srcDoc={`<!doctype html><meta charset="utf-8"><style>body{font:15px/1.75 system-ui,sans-serif;color:#222;margin:0;padding:2px;word-wrap:break-word}img{max-width:100%}a{color:#4f46e5}</style>${message.data.html}`}
                     className="h-[60vh] min-h-[280px] w-full rounded-lg border border-white/5 bg-white"
                   />
                 ) : (
@@ -810,7 +836,7 @@ export default function EmailInbox() {
               {/* Attachments */}
               {message.data.attachments.length > 0 && (
                 <div className="mt-4 border-t border-white/5 pt-3">
-                  <p className="mb-2 text-[11.5px] uppercase tracking-wide text-slate-500">
+                  <p className="mb-2 text-[12px] text-slate-500">
                     {message.data.attachments.length} attachment{message.data.attachments.length > 1 ? "s" : ""}
                   </p>
                   <div className="flex flex-wrap gap-2">
@@ -847,33 +873,37 @@ export default function EmailInbox() {
       {/* Compose / reply / forward modal — fits (and scrolls inside) any
           window height, wide or short. */}
       {draft && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-white/10 bg-[#0D1017] p-5">
+        <DialogSurface onClose={() => setDraft(null)} labelledBy="mail-compose-heading" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="mail-composer max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-white/10 bg-[#0D1017] p-5">
             <div className="flex items-center justify-between mb-4">
-              <h3 className="text-[14px] font-semibold text-white">
+              <h3 id="mail-compose-heading" className="text-[18px] font-semibold text-white">
                 {draft.mode === "reply" ? "Reply" : draft.mode === "forward" ? "Forward" : "New email"}
               </h3>
-              <button onClick={() => setDraft(null)} className="text-slate-500 hover:text-white">
+              <button type="button" aria-label="Close email composer" onClick={() => setDraft(null)} className="topbar-icon">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
+            <p className="mail-compose-account"><Mail size={16} aria-hidden="true" /><span>From {draft.account_email}</span></p>
             <div className="space-y-2.5">
-              <input
+              <label htmlFor="compose-to" className="block text-xs text-muted">To</label><input
+                id="compose-to" name="to" type="text" inputMode="email" autoComplete="off" spellCheck={false}
                 value={draft.to}
                 onChange={(e) => setDraft({ ...draft, to: e.target.value })}
-                placeholder="To"
+                placeholder="name@company.com…"
                 className={INPUT}
               />
               {showCc && (
                 <>
-                  <input
+                  <label htmlFor="compose-cc" className="block text-xs text-muted">Cc</label><input
+                    id="compose-cc" name="cc" type="text" inputMode="email" autoComplete="off" spellCheck={false}
                     value={draft.cc}
                     onChange={(e) => setDraft({ ...draft, cc: e.target.value })}
                     placeholder="Cc"
                     className={INPUT}
                   />
-                  <input
+                  <label htmlFor="compose-bcc" className="block text-xs text-muted">Bcc</label><input
+                    id="compose-bcc" name="bcc" type="text" inputMode="email" autoComplete="off" spellCheck={false}
                     value={draft.bcc}
                     onChange={(e) => setDraft({ ...draft, bcc: e.target.value })}
                     placeholder="Bcc"
@@ -889,13 +919,15 @@ export default function EmailInbox() {
                   + Cc / Bcc
                 </button>
               )}
-              <input
+              <label htmlFor="compose-subject" className="block text-xs text-muted">Subject</label><input
+                id="compose-subject" name="subject" autoComplete="off"
                 value={draft.subject}
                 onChange={(e) => setDraft({ ...draft, subject: e.target.value })}
                 placeholder="Subject"
                 className={INPUT}
               />
-              <textarea
+              <label htmlFor="compose-message" className="block text-xs text-muted">Message</label><textarea
+                id="compose-message" name="message"
                 value={draft.body}
                 onChange={(e) => setDraft({ ...draft, body: e.target.value })}
                 placeholder="Write your message…"
@@ -905,10 +937,13 @@ export default function EmailInbox() {
             </div>
 
             {send.isError && (
-              <p className="mt-3 text-[12.5px] text-rose-300">
+              <p role="alert" className="mt-3 text-[12.5px] text-rose-300">
                 {send.error instanceof ApiError ? send.error.message : "The send failed."}
               </p>
             )}
+
+            <SendingPolicyNotice policy={sendingPolicy} />
+            {(!inboxEnabled || draftAccount?.status !== "connected" || !draftAccount.scopes.includes("gmail.send")) && <p role="alert" className="mt-3 text-[12.5px] text-amber-300">{!inboxEnabled ? "Sending is unavailable while mailbox access is disabled or its availability cannot be confirmed. Your draft is preserved." : "This draft's sending account is unavailable or missing sending permission. Reconnect that mailbox before sending."}</p>}
 
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -919,7 +954,7 @@ export default function EmailInbox() {
               </button>
               <button
                 onClick={() => send.mutate(draft)}
-                disabled={send.isPending || draft.to.trim().length < 3 || !draft.subject.trim()}
+                disabled={!draftCanSend || send.isPending || draft.to.trim().length < 3 || !draft.subject.trim() || !draft.body.trim()}
                 className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-[13px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
@@ -927,7 +962,7 @@ export default function EmailInbox() {
               </button>
             </div>
           </div>
-        </div>
+        </DialogSurface>
       )}
         </>
       )}

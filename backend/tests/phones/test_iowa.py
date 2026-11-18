@@ -5,7 +5,7 @@ import zipfile
 from app.discovery.sources.status import SourceStatus
 from app.discovery.tradefold import normalize_trade
 from app.phones.iowa import _parse_archive, fetch_ia_records
-from app.phones.soda import fetchable_trade_coverage
+from app.phones.soda import TRADE_COVERAGE, fetchable_trade_coverage
 
 
 def test_iowa_archive_and_trade_paging_exclude_expired_and_out_of_state():
@@ -37,8 +37,10 @@ def test_iowa_archive_and_trade_paging_exclude_expired_and_out_of_state():
 
 def test_iowa_only_advertises_unambiguous_trades():
     coverage = fetchable_trade_coverage()
-    assert coverage["electrical"]["IA"] == "ia_registration"
-    assert coverage["gc"]["IA"] == "ia_registration"
+    assert TRADE_COVERAGE["electrical"]["IA"] == "ia_registration"
+    assert "IA" not in coverage["electrical"]
+    assert TRADE_COVERAGE["gc"]["IA"] == "ia_registration"
+    assert "IA" not in coverage["gc"]
     assert "IA" not in coverage["plumbing"]
     assert "IA" not in coverage["mechanical"]
     assert normalize_trade("Residential Remodelers") == "gc"

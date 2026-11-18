@@ -60,8 +60,8 @@ import type {
   WrongPhoneArchiveRow,
   SignupCategory,
 } from "../types";
-import { ACTIVE_TENANT_KEY } from "../lib/tenantSelection";
-import type { TenantMembership } from "../lib/tenantSelection";
+import { ACTIVE_TENANT_KEY } from "../lib/tenantSelection.ts";
+import type { TenantMembership } from "../lib/tenantSelection.ts";
 
 export interface LeadImportJob {
   id: string; name: string; filename: string; status: string;
@@ -75,8 +75,15 @@ export interface CampaignBounce { email: string; account_id: number; bounced_at:
 const BASE = import.meta.env?.VITE_API_BASE || "/api/v1";
 
 const KEY_STORAGE = "leadhunter.api_key";
+let previewApiKey = "";
+
+function isLocalDesignPreview(): boolean {
+  return import.meta.env?.DEV === true && ["localhost", "127.0.0.1", "::1"].includes(location.hostname)
+    && document.documentElement.dataset.preview === "design";
+}
 
 export function getStoredApiKey(): string {
+  if (isLocalDesignPreview()) return previewApiKey;
   try {
     return localStorage.getItem(KEY_STORAGE) || "";
   } catch {
@@ -85,6 +92,10 @@ export function getStoredApiKey(): string {
 }
 
 export function setStoredApiKey(key: string): void {
+  if (isLocalDesignPreview()) {
+    previewApiKey = key;
+    return;
+  }
   try {
     if (key) localStorage.setItem(KEY_STORAGE, key);
     else localStorage.removeItem(KEY_STORAGE);
@@ -95,25 +106,28 @@ export function setStoredApiKey(key: string): void {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  retryAfter?: number;
+  constructor(status: number, message: string, retryAfter?: number) {
     super(message);
     this.status = status;
+    this.retryAfter = retryAfter;
   }
 }
 
-/** Auth header map (X-API-Key when the UI has configured one), merged over any
- * init headers on the caller's request. Also sends JWT Bearer token when logged
- * in (Phase 3 auth). */
+/** Cookie requests carry the browser mutation marker and active workspace.
+ * Legacy credentials are retained only until the verified migration completes. */
 function authHeaders(init?: RequestInit): Record<string, string> {
   const headers: Record<string, string> = {
     ...(init?.headers as Record<string, string> | undefined),
   };
+  if (isLocalDesignPreview()) return headers;
+  headers["X-LeadHunter-Request"] = "1";
   const key = getStoredApiKey();
   if (key) headers["X-API-Key"] = key;
   // JWT token from auth system
   try {
     const token = localStorage.getItem("leadhunter.jwt");
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    if (token && token !== "cookie") headers["Authorization"] = `Bearer ${token}`;
     const tenantId = localStorage.getItem(ACTIVE_TENANT_KEY);
     if (tenantId) headers["X-Tenant-ID"] = tenantId;
   } catch {
@@ -174,6 +188,41 @@ async function request<T>(path: string, init?: RequestInit, text = false): Promi
   if (res.status === 204) return undefined as T;
   if (text) return (await res.text()) as T;
   return (await res.json()) as T;
+}
+
+/** Browser auth uses a HttpOnly cookie; public recovery never forwards stored secrets. */
+async function authRequest<T>(path: string, body?: object, legacyToken?: string): Promise<T> {
+  const headers: Record<string, string> = { "X-LeadHunter-Request": "1" };
+  if (body) headers["Content-Type"] = "application/json";
+  if (legacyToken) headers["Authorization"] = `Bearer ${legacyToken}`;
+  if (["/auth/login", "/auth/signup", "/auth/session"].includes(path)
+      && typeof location !== "undefined" && new URL(`${BASE}${path}`, location.href).origin === location.origin) {
+    headers["X-LeadHunter-Session"] = "cookie";
+  }
+  const response = await fetch(`${BASE}${path}`, {
+    method: body ? "POST" : "GET", headers, body: body ? JSON.stringify(body) : undefined,
+    credentials: "same-origin", cache: "no-store", referrerPolicy: "no-referrer",
+  });
+  if (!response.ok) {
+    let message = response.status === 401 ? "Username or password is incorrect."
+      : response.status === 429 ? "Too many attempts. Please try again later."
+      : "The request could not be completed. Please try again.";
+    try {
+      const problem = await response.json();
+      if (typeof problem.detail === "string" && response.status !== 401) message = problem.detail;
+      // Validation arrays contain submitted values, including passwords: never render them.
+      else if (Array.isArray(problem.detail)) message = "Check the form fields and try again.";
+    } catch { /* A proxy failure can return HTML; keep the neutral message. */ }
+    const seconds = response.headers.get("Retry-After") ?? "";
+    const retryAfter = /^\d+$/.test(seconds) ? Number(seconds) : undefined;
+    throw new ApiError(response.status, message, retryAfter);
+  }
+  return response.status === 204 ? undefined as T : response.json();
+}
+
+export interface AuthIdentity {
+  user_id: string; username: string; name?: string; email: string; is_admin: boolean;
+  admin_permissions?: string[]; is_platform_admin?: boolean; category?: SignupCategory;
 }
 
 export interface CreateJobInput {
@@ -241,20 +290,16 @@ export interface ExportFilter {
   q?: string;
 }
 
-/** Full URL for the Gmail OAuth consent hop (Phase E2). This is a TOP-LEVEL
- * navigation — the browser must land on Google's own consent page, so no
- * Authorization header can ride along; the JWT travels in the query string
- * for this one hop and a signed state carries the user back. */
+/** The browser sends its HttpOnly session cookie on the Gmail consent hop. */
 export function googleAuthorizeUrl(): string {
-  let token = "";
+  if (isLocalDesignPreview()) return "/settings?preview=design";
   let tenantId = "";
   try {
-    token = localStorage.getItem("leadhunter.jwt") || "";
     tenantId = localStorage.getItem(ACTIVE_TENANT_KEY) || "";
   } catch {
     /* private mode */
   }
-  return `${BASE}/email-accounts/google/authorize?token=${encodeURIComponent(token)}${tenantId ? `&tenant_id=${encodeURIComponent(tenantId)}` : ""}`;
+  return `${BASE}/email-accounts/google/authorize${tenantId ? `?tenant_id=${encodeURIComponent(tenantId)}` : ""}`;
 }
 
 export const api = {
@@ -270,6 +315,8 @@ export const api = {
     return request("/leads/imports", { method: "POST", body: data });
   },
   listLeadImports(): Promise<LeadImportJob[]> { return request("/leads/imports"); },
+  leadImport(id: string): Promise<LeadImportJob> { return request(`/leads/imports/${encodeURIComponent(id)}`); },
+  refreshLead(email: string): Promise<LeadImportJob> { return request(`/leads/${encodeURIComponent(email)}/refresh`, { method: "POST" }); },
   leadImportQuota(): Promise<LeadImportQuota> { return request("/leads/imports/quota"); },
   leadImportActivity(id: string): Promise<LeadImportActivity[]> { return request(`/leads/imports/${encodeURIComponent(id)}/activity`); },
   cancelLeadImport(id: string): Promise<LeadImportJob> { return request(`/leads/imports/${encodeURIComponent(id)}/cancel`, { method: "POST" }); },
@@ -279,11 +326,7 @@ export const api = {
   deleteLeadImport(id: string): Promise<void> { return request(`/leads/imports/${encodeURIComponent(id)}`, { method: "DELETE" }); },
   // Auth -----------------------------------------------------------------
   login(username: string, password: string): Promise<{ user_id: string; username: string; is_admin: boolean; token: string }> {
-    return request("/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, password }),
-    });
+    return authRequest("/auth/login", { username, password });
   },
 
   signup(
@@ -293,28 +336,28 @@ export const api = {
     name = "",
     category: SignupCategory = "both",
   ): Promise<{ user_id: string; username: string; name: string; token: string }> {
-    return request("/auth/signup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, email, password, name, category }),
-    });
+    return authRequest("/auth/signup", { username, email, password, name, category });
   },
 
-  resetPassword(username: string, new_password: string): Promise<{ success: boolean }> {
-    return request("/auth/reset-password", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username, new_password }),
-    });
+  forgotPassword(email: string): Promise<{ success: boolean; message: string }> {
+    return authRequest("/auth/forgot-password", { email });
   },
 
-  getMe(): Promise<{ user_id: string; username: string; name?: string; email: string; is_admin: boolean; admin_permissions?: string[] }> {
-    return request("/auth/me");
+  resetPassword(token: string, new_password: string): Promise<{ success: boolean }> {
+    return authRequest("/auth/reset-password", { token, new_password });
+  },
+
+  migrateSession(legacyToken: string): Promise<{ token: string }> {
+    return authRequest("/auth/session", {}, legacyToken);
+  },
+
+  getMe(): Promise<AuthIdentity> {
+    return authRequest("/auth/me");
   },
 
   /** PUBLIC boot check — is the login page on or off? (Admin panel toggle.) */
-  authMode(): Promise<{ auth_enabled: boolean; tenant_mode?: boolean }> {
-    return request("/auth/mode");
+  authMode(): Promise<{ auth_enabled: boolean; tenant_mode?: boolean; browser_session?: "cookie" }> {
+    return authRequest("/auth/mode");
   },
 
   myTenants(): Promise<TenantMembership[]> {
@@ -345,10 +388,9 @@ export const api = {
     });
   },
 
-  /** Record the logout in the admin activity log (fire-and-forget; the client
-   * discards the token right after — the JWT itself is stateless). */
+  /** Revoke the current session before clearing the browser's local state. */
   logout(): Promise<{ success: boolean }> {
-    return request("/auth/logout", { method: "POST" });
+    return authRequest("/auth/logout", {});
   },
 
   adminDashboard(): Promise<AdminDashboard> {
@@ -376,6 +418,14 @@ export const api = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name, value }),
+    });
+  },
+
+  updateAdminConfig(field: string, value: string): Promise<void> {
+    return request<void>("/admin/config", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ field, value }),
     });
   },
 
@@ -1110,6 +1160,18 @@ export const api = {
 
   continueCampaignNow(id: number): Promise<{ id: number; status: string; message: string }> {
     return request(`/campaigns/${id}/continue-now`, { method: "POST" });
+  },
+
+  retryCampaignFailed(id: number): Promise<{ id: number; retried: number }> {
+    return request(`/campaigns/${id}/retry-failed`, { method: "POST" });
+  },
+
+  retryAllFailedCampaigns(): Promise<{ retried: number }> {
+    return request("/campaigns/retry-all-failed", { method: "POST" });
+  },
+
+  retryCampaignSend(campaignId: number, sendId: number): Promise<{ id: number; send_id: number; retried: number }> {
+    return request(`/campaigns/${campaignId}/sends/${sendId}/retry`, { method: "POST" });
   },
 
   /** Edit the pitch (name/subject/body) of a campaign that already

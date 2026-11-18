@@ -1,6 +1,6 @@
 """Guards that credentials never reach a ``repr`` of ``Settings``.
 
-WHY THIS FILE EXISTS — a real incident, not a hypothetical:
+WHY THIS FILE EXISTS â€” a real incident, not a hypothetical:
 
 On 2026-08-19 an unrelated test failure printed the live AI router key and the
 live Tavily key dozens of times, and they travelled from the terminal into a
@@ -32,7 +32,7 @@ from app.core.config import Settings
 
 # Obvious fakes. If one of these ever shows up in output, the guard has failed.
 _FAKE_AI_KEY = "sk-fake-ai-key-not-a-real-credential"
-_FAKE_TAVILY_KEY = "tvly-fake-key-not-a-real-credential"
+_FAKE_TAVILY_KEY = "tvly-fixture-masking-key-00000000"
 _FAKE_BRAVE_KEY = "brave-fake-key-not-a-real-credential"
 
 # A field whose name ends with one of these holds a credential. Naming-based on
@@ -78,7 +78,7 @@ def _secret_field_names() -> list[str]:
 def test_repr_does_not_leak_any_credential() -> None:
     """The exact failure from 2026-08-19: repr(settings) must be secret-free.
 
-    This is the behavioural test — it reproduces the leak path rather than
+    This is the behavioural test â€” it reproduces the leak path rather than
     inspecting metadata, so it fails even if the fix is implemented some other
     way and then broken.
     """
@@ -111,7 +111,7 @@ def test_every_credential_field_is_excluded_from_repr() -> None:
     ``repr=False`` fails here instead of leaking on some future bad day.
     """
     secrets = _secret_field_names()
-    assert secrets, "no credential fields found — has the naming rule drifted?"
+    assert secrets, "no credential fields found â€” has the naming rule drifted?"
 
     exposed = [
         name for name in secrets if Settings.model_fields[name].repr is not False
@@ -143,7 +143,7 @@ def test_non_secret_settings_stay_visible_in_repr() -> None:
     """Only credentials are hidden; diagnosability must survive.
 
     A repr that hid everything would close the leak and destroy the reason the
-    repr exists — knowing which endpoint and model a failing run actually used
+    repr exists â€” knowing which endpoint and model a failing run actually used
     is exactly how the 2026-08-19 transport bugs were diagnosed.
     """
     text = repr(_build_settings())

@@ -48,6 +48,18 @@ from app.search_providers import cache as search_cache_mod
 
 
 @pytest.fixture(autouse=True)
+def _isolated_transport_and_bootstrap_contract(monkeypatch):
+    # Historical transport tests inject their senders. The production dry-run
+    # and template-only defaults must not replace those fake transport paths.
+    # Template integration tests explicitly select the template engine.
+    monkeypatch.setattr(settings, "DRY_RUN", False)
+    monkeypatch.setattr(settings, "EMAIL_TEMPLATE_ONLY", False)
+    # Tests bootstrap only their temporary user stores. Production requires
+    # an operator-supplied first administrator password.
+    monkeypatch.setenv("LEADHUNTER_ADMIN_BOOTSTRAP_PASSWORD", "Seaside storms after summer!")
+
+
+@pytest.fixture(autouse=True)
 def _isolated_search_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(
         search_cache_mod,

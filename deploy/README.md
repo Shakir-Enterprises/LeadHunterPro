@@ -1,91 +1,32 @@
-# LeadHunter Pro — Hostinger VPS Deployment Guide
+# Production deployment
 
-Live deployment runbook for **this project, today**. Read `FILE_MANIFEST.md`
-first — it has the exact upload list plus the honest hard fact that shared
-hosting can't run this backend (you need a VPS).
+The supported deployment runs the main SQLite FastAPI application, an independent phone worker and the built React app behind HTTPS nginx. Use Python 3.12 and one main Uvicorn worker. Node.js is needed on the build machine, not for serving the generated frontend.
 
-## What this folder contains
+## Prepare a new host
 
-| File | Purpose |
-|---|---|
-| `FILE_MANIFEST.md` | Exact upload list + what to NEVER upload |
-| `.env.production` | Production env **template** (fill real values on the VPS) |
-| `systemd/leadhunter.service` | Runs the FastAPI backend as a service |
-| `nginx/leadhunter.conf` | nginx: serves the built SPA + proxies `/api` → uvicorn |
-| `verification-checklist.md` | Post-deploy proof each layer works |
-
-## The architecture being deployed
-
-```
-Browser
-  │  GET /                     (served from /var/www/leadhunter = frontend/dist)
-  │  GET /api/v1/*  POST /api/v1/jobs
-  ▼
-nginx (leadhunter.conf)
-  │  /api/ → proxy_pass http://127.0.0.1:8000
-  ▼
-uvicorn  app.main:app   (FastAPI, 1 worker — the pipeline is thread-based)
-  ├── jobs table  → SQLite  backend/output/lead_research.db
-  ├── search cache → SQLite backend/output/search_cache.db
-  ├── runtime keys → backend/output/runtime_keys.json  (admin-set API keys)
-  └── logs → journald + backend/output/backend.log  (jam-proof QueueHandler)
-```
-
-- **Why one uvicorn worker:** a Research job runs on a background *thread*
-  inside the app process (`JobManager`), and research itself is a 3-thread pool
-  (`LEADS_CONCURRENCY`). Raising `--workers` starts N processes all reading
-  the same SQLite file — unnecessary and a lock hazard. Keep `--workers` unset.
-- **Why nginx buffers off for `/api/`:** the job-progress endpoint streams
-  events; buffering would stall the frontend's live History view.
-- **HTTPS**: nginx config is port 80 for a fast first deploy; add
-  `certbot --nginx` (in FILE_MANIFEST step 6) when the domain is ready.
-
-## Deploy in five commands (after the upload in FILE_MANIFEST)
+1. Copy `backend/app`, `backend/requirements`, `backend/migrations`, `backend/alembic.ini` and any required maintenance scripts to `/opt/leadhunter/backend`. Keep the existing host's private `company_profile.json` during upgrades. On a fresh host, create `/opt/leadhunter/backend/company_profile.json` from the sanitized `backend/company_profile.example.json` and configure your own seller identity before outreach. Do not upload local databases, `output`, keys or private evidence.
+2. Create `/opt/leadhunter/venv` with Python 3.12 and install the audited Linux `backend/requirements/requirements.lock.txt` pins from the uploaded tree. The portable `requirements.txt` is available for Windows development.
+3. Copy `deploy/env.production` to `/opt/leadhunter/.env` and replace placeholders on the host. Generate a random authentication secret. On a fresh host, set a unique strong `LEADHUNTER_ADMIN_BOOTSTRAP_PASSWORD` before first start; this setting does not change an existing administrator's password. Keep `LEADHUNTER_STORE_BACKEND=sqlite` and `LEADHUNTER_MULTI_TENANT_ENABLED=false`.
+4. Build the frontend with `npm ci`, `npm test` and `npm run build`. Deploy only the generated `frontend/dist` to `/var/www/leadhunter`.
+5. Install the main and phone systemd templates. Use the optional tunnel template only after separately provisioning its SSH key and verifying the AI server fingerprint through a trusted channel.
+6. Install the nginx template, replace its public hostname and provision TLS with Certbot. Run `nginx -t` before reloading.
 
 ```bash
-cd /opt/leadhunter/backend
 python3 -m venv /opt/leadhunter/venv
-/opt/leadhunter/venv/bin/pip install -r requirements.txt
-sudo systemctl enable --now leadhunter && sudo nginx -t && sudo systemctl reload nginx
-curl -s http://127.0.0.1:8000/   # expect: {"message":"LeadHunter Pro API is running",...}
+/opt/leadhunter/venv/bin/pip install -r /opt/leadhunter/backend/requirements/requirements.lock.txt
+sudo systemctl daemon-reload
+sudo systemctl enable --now leadhunter leadhunter-phone-facts
+sudo nginx -t
+sudo systemctl reload nginx
+curl --fail http://127.0.0.1:8000/api/v1/health
 ```
 
-## Security notes (read these — §1 / §12 rules)
+The runtime databases are created in the configured application directories. A new host has no sender credentials, research history or recovery mailbox. Provision recovery transport separately before offering password reset; never use a username-only reset or a fixed default password as recovery instructions.
 
-1. **Real keys stay off any public upload.** The template `.env.production`
-   contains placeholders only. The live Tavily key lives in
-   `backend/output/runtime_keys.json`; move it to the VPS by SCP, never via
-   File Manager (which could expose it). Same for `.env`.
-2. **Do not copy your local `backend/output/*.db` to the VPS.** Those are your
-   live research rows + cache. A fresh server should start an empty `output/`
-   (the app creates its SQLite files on first boot). Surfaces: real search
-   history, dossier data, your key file. Nothing about the project requires a
-   DB transplant.
-3. **GitHub-private-hosting note:** nothing with a real key may be pushed.
-   `deploy/.env.production` is a template by design; `backend/output/` and
-   `.env` are already git-excluded. Re-verify with `git status` before any
-   push: if `backend/output/runtime_keys.json` or `.env` show up, stop.
+## Updates and rollback
 
-## Known operational honesty (what to expect on the VPS)
+Build and verify an isolated candidate first. Record source and asset hashes, current service state, job activity, holds and database snapshots. Apply only the reviewed files. A backend restart must wait for active research/preparation or use a separately reviewed maintenance/resume procedure.
 
-- SQLite (not Postgres) is the app's database — fine for single-process on a
-  VPS; it is cheap, file-based, and every path derives from `__file__` so the
-  instance is cwd-independent.
-- The AI router + search providers make LIVE network calls at run time — a
-  VPS on a real public IP behaves identically to localhost. Expect the same
-  per-lead latency as local.
-- Frontend build: `npm run build` was run locally (this repo, `frontend/dist/`
-  up to date: index.html + assets/index-*.js css). Rebuilding on the VPS is
-  optional (node+npm needed); uploading the built `dist/` is enough.
+Keep previous source and assets for rollback. Preserve old hashed assets while clients may still reference them. Verify public asset hashes, authenticated API reads and database ledgers after release. A runtime-only memory override disappears at reboot, so install the persistent `MemoryMax=3G` setting.
 
-## Rollback
-
-```bash
-# Stop the new backend, restart the old one (keep a copy of the prior code):
-sudo systemctl stop leadhunter
-# swap current backend code for the prior copy, then:
-sudo systemctl start leadhunter
-# nginx: unlink the vhost to take the frontend down:
-sudo rm /etc/nginx/sites-enabled/leadhunter && sudo systemctl reload nginx
-```
-No destructive git operations are used anywhere in this runbook (CLAUDE.md §13).
+Keep secrets and the actual seller profile in protected host files, with backups outside the source repository. A private GitHub repository is still unsuitable for production credentials or lead databases. Use [the post-deployment checklist](verification-checklist.md) to record the verified result.

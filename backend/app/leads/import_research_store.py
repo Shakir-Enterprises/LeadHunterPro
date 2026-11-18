@@ -58,6 +58,10 @@ class ImportResearchStore:
             CREATE INDEX IF NOT EXISTS ix_import_claims_usage
                 ON import_daily_claims(user_id, day_utc, status);
         """)
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(import_jobs)")}
+        if "force_refresh" not in columns:
+            conn.execute("ALTER TABLE import_jobs ADD COLUMN force_refresh INTEGER NOT NULL DEFAULT 0")
+            conn.commit()
         conn.close()
 
     def _conn(self) -> sqlite3.Connection:
@@ -67,23 +71,36 @@ class ImportResearchStore:
         return conn
 
     def create_job(self, user_id: str, filename: str, emails: list[str],
-                   rejected: int = 0, name: str = "") -> dict:
+                   rejected: int = 0, name: str = "", *, force_refresh: bool = False) -> dict:
         if not user_id or not emails:
             raise ValueError("User and at least one email are required")
         job_id = uuid.uuid4().hex[:16]
         title = (name or filename or "Uploaded leads").strip()[:100]
         stamp = _now()
         conn = self._conn()
+        existing = None
         with conn:
-            conn.execute(
-                "INSERT INTO import_jobs(id,user_id,name,filename,rejected,created_at,updated_at) "
-                "VALUES (?,?,?,?,?,?,?)",
-                (job_id, user_id, title, filename[:180], rejected, stamp, stamp),
-            )
-            conn.executemany(
-                "INSERT OR IGNORE INTO import_rows(job_id,email) VALUES (?,?)",
-                [(job_id, email.lower()) for email in emails],
-            )
+            conn.execute("BEGIN IMMEDIATE")
+            if force_refresh and len(emails) == 1:
+                existing = conn.execute(
+                    "SELECT j.id FROM import_jobs j JOIN import_rows r ON r.job_id=j.id "
+                    "WHERE j.user_id=? AND j.force_refresh=1 AND r.email=? "
+                    "AND r.status IN ('pending','working') "
+                    "AND j.status IN ('queued','running','waiting_quota') LIMIT 1",
+                    (user_id, emails[0].lower()),
+                ).fetchone()
+                if existing:
+                    job_id = existing[0]
+            if not existing:
+                conn.execute(
+                    "INSERT INTO import_jobs(id,user_id,name,filename,rejected,created_at,updated_at,force_refresh) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (job_id, user_id, title, filename[:180], rejected, stamp, stamp, int(force_refresh)),
+                )
+                conn.executemany(
+                    "INSERT OR IGNORE INTO import_rows(job_id,email) VALUES (?,?)",
+                    [(job_id, email.lower()) for email in emails],
+                )
         conn.close()
         return self.get_job(job_id, user_id)
 
@@ -95,6 +112,7 @@ class ImportResearchStore:
         return {
             "id": row["id"], "user_id": row["user_id"], "name": row["name"],
             "filename": row["filename"], "status": row["status"],
+            "force_refresh": bool(row["force_refresh"]),
             "total": sum(counts.values()), "rejected": row["rejected"],
             "relevant": counts.get("relevant", 0) + counts.get("existing", 0),
             "irrelevant": counts.get("irrelevant", 0),
@@ -248,8 +266,8 @@ class ImportResearchStore:
     def next_rows(self, limit: int = 50) -> list[dict]:
         conn = self._conn()
         rows = conn.execute(
-            "SELECT id,job_id,email,attempts,user_id FROM ("
-            "SELECT r.id,r.job_id,r.email,r.attempts,j.user_id,"
+            "SELECT id,job_id,email,attempts,user_id,force_refresh FROM ("
+            "SELECT r.id,r.job_id,r.email,r.attempts,j.user_id,j.force_refresh,"
             "ROW_NUMBER() OVER (PARTITION BY j.user_id ORDER BY r.id) AS rn "
             "FROM import_rows r JOIN import_jobs j ON j.id=r.job_id "
             "WHERE r.status='pending' AND j.status IN ('queued','running','waiting_quota')"

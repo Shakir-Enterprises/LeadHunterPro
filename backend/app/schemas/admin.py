@@ -54,6 +54,12 @@ class KeyUpdateIn(BaseModel):
     value: str  # "" = clear
 
 
+class ConfigUpdateIn(BaseModel):
+    """Update non-secret config fields like AI_MODEL or AI_BASE_URL."""
+    field: str  # "AI_MODEL" or "AI_BASE_URL"
+    value: str  # new value, "" = clear to default
+
+
 # ---------------------------------------------------------------------------
 # Admin — data-management views (deleted log + discovery/search cache).
 # ---------------------------------------------------------------------------
@@ -169,6 +175,8 @@ class AdminUserOut(BaseModel):
     name: str = ""
     phone_daily_limit: int = 600
     phone_daily_used: int = 0
+    import_daily_limit: int | None = None
+    import_daily_used: int = 0
 
 
 class AdminUsersOut(BaseModel):

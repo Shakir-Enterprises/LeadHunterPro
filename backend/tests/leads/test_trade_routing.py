@@ -124,7 +124,7 @@ def test_cache_serves_only_searched_trade(tmp_path, monkeypatch):
     db, store, pending = _stores(tmp_path)
 
     def _no_live_search(trade, location, limit, skip_pdfs=None,
-                        yield_store=None, candidate_store=None):
+                        yield_store=None, candidate_store=None, cancel=None):
         raise AssertionError("cache has a servable lead — no live search needed")
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _no_live_search)
@@ -157,7 +157,7 @@ def test_fresh_discovery_serves_searched_trade_banks_others(
     ]
 
     def _discover(trade, location, limit, skip_pdfs=None, yield_store=None,
-                  candidate_store=None):
+                  candidate_store=None, cancel=None):
         return SourceStatus.SUCCESS, records, {"pdf_urls": ["https://p/1.pdf"]}
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _discover)
@@ -179,7 +179,7 @@ def test_fresh_discovery_serves_searched_trade_banks_others(
     # A GC search now serves the banked GC lead from the pool — no leak, no
     # waste (the drywall search's "wrong trade" data became GC inventory).
     def _no_live_search(trade, location, limit, skip_pdfs=None,
-                        yield_store=None, candidate_store=None):
+                        yield_store=None, candidate_store=None, cancel=None):
         raise AssertionError("pool has a servable GC lead — no search needed")
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _no_live_search)
@@ -202,7 +202,7 @@ def test_unfoldable_search_trade_fails_open(tmp_path, monkeypatch):
     ]
 
     def _discover(trade, location, limit, skip_pdfs=None, yield_store=None,
-                  candidate_store=None):
+                  candidate_store=None, cancel=None):
         return SourceStatus.SUCCESS, records, {"pdf_urls": ["https://p/1.pdf"]}
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _discover)

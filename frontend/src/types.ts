@@ -318,6 +318,19 @@ export interface Campaign {
   account_email: string;
   /** Resolved addresses of account_ids, primary first (E5). */
   account_emails: string[];
+  /** Breakdown for initial email (step 0). */
+  step0_sent?: number;
+  step0_pending?: number;
+  step0_failed?: number;
+  step0_skipped?: number;
+  step0_total?: number;
+  /** Breakdown for follow-up emails (step > 0). */
+  followup_count?: number;
+  followup_sent?: number;
+  followup_pending?: number;
+  followup_failed?: number;
+  followup_skipped?: number;
+  next_followup_at?: string;
 }
 
 /** One rung of a campaign's follow-up ladder (Phase E4). */
@@ -328,8 +341,18 @@ export interface CampaignFollowup {
   body: string;
 }
 
+/** Values captured at send time, or source-tagged legacy account metadata. */
+export interface SenderProvenance {
+  account_id: number;
+  sender_email?: string;
+  sender_name?: string;
+  sender_provider?: string;
+  sender_source?: string;
+  sender_deleted?: boolean;
+}
+
 /** One row of a campaign's send queue. */
-export interface CampaignSend {
+export interface CampaignSend extends SenderProvenance {
   id: number;
   email: string;
   /** 0 = the original email; 1+ = follow-up rungs (Phase E4). */
@@ -343,6 +366,8 @@ export interface CampaignSend {
   error: string;
   /** Which account sent this row (0 = pending / pre-E5). */
   account_id: number;
+  /** Resolved sender email address (e.g. sender@gmail.com). */
+  sender_email?: string;
   /** First open time from the tracking pixel ('' = never opened). */
   opened_at: string;
   /** Total opens recorded (image loads — a signal, not a proof). */
@@ -369,7 +394,7 @@ export interface CampaignUpdateInput {
   ai_signature?: string;
 }
 
-export interface CampaignActivityRow {
+export interface CampaignActivityRow extends SenderProvenance {
   send_id: number;
   campaign_id: number;
   campaign_name: string;
@@ -393,19 +418,19 @@ export interface CampaignHistoryPage {
   total: number;
   first_date: string;
   by_date: { date: string; count: number }[];
-  by_account: { account_id: number; account_email: string; count: number }[];
+  by_account: (SenderProvenance & { account_email: string; count: number })[];
 }
 
 export interface CampaignRecipientTimeline {
   campaign_id: number;
   campaign_name: string;
   email: string;
-  sends: {
+  sends: (SenderProvenance & {
     send_id: number; step: number; state: string; subject: string;
     sent_at: string; not_before: string; error: string;
     account_id: number; account_email: string;
     body: string;
-  }[];
+  })[];
   reply: { received_at: string; subject: string } | null;
   bounce: { bounced_at: string; reason: string } | null;
 }
@@ -538,6 +563,7 @@ export interface GmailMessage {
   snippet: string;
   headers: {
     from: string;
+    "reply-to"?: string;
     to: string;
     cc: string;
     subject: string;

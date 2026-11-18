@@ -31,7 +31,7 @@ def _setup(tmp_path, monkeypatch):
     monkeypatch.setattr(activity_module, "_activity_store", activity)
     auth_settings = AuthSettings(db_path=str(tmp_path / "users.db"))
     monkeypatch.setattr(settings_module, "_instance", auth_settings)
-    admin = user_store.ensure_admin()
+    admin = user_store.ensure_admin(password="Rainy mountains at sunrise!")
     token = create_access_token(admin.id, admin.is_admin, username=admin.username)
     admin_client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
     return admin_client, user_store, auth_settings, admin
@@ -47,7 +47,7 @@ def test_mode_defaults_to_auth_on(tmp_path, monkeypatch):
     r = TestClient(app).get("/api/v1/auth/mode")
 
     assert r.status_code == 200
-    assert r.json() == {"auth_enabled": True}
+    assert r.json() == {"auth_enabled": True, "browser_session": "cookie"}
 
 
 def test_settings_persist_across_instances(tmp_path):
@@ -71,12 +71,12 @@ def test_admin_toggles_auth_off_and_on(tmp_path, monkeypatch):
     r = admin_client.post("/api/v1/admin/auth-mode", json={"enabled": False})
     assert r.status_code == 200, r.text
     assert r.json() == {"auth_enabled": False}
-    assert TestClient(app).get("/api/v1/auth/mode").json() == {"auth_enabled": False}
+    assert TestClient(app).get("/api/v1/auth/mode").json() == {"auth_enabled": False, "browser_session": "cookie"}
 
     r = admin_client.post("/api/v1/admin/auth-mode", json={"enabled": True})
     assert r.status_code == 200, r.text
     assert r.json() == {"auth_enabled": True}
-    assert TestClient(app).get("/api/v1/auth/mode").json() == {"auth_enabled": True}
+    assert TestClient(app).get("/api/v1/auth/mode").json() == {"auth_enabled": True, "browser_session": "cookie"}
 
 
 def test_toggle_requires_authentication(tmp_path, monkeypatch):
@@ -99,13 +99,14 @@ def test_anonymous_is_401_when_on_and_shared_when_off(tmp_path, monkeypatch):
     # Auth ON: no token → 401 (the login wall).
     assert anon.get("/api/v1/auth/me").status_code == 401
 
-    # Auth OFF: the same token-less request runs as the shared account.
+    # /me identifies an actual session; it must not present shared access as
+    # a signed-in account. Other open-mode APIs retain their shared identity.
     admin_client.post("/api/v1/admin/auth-mode", json={"enabled": False})
     r = anon.get("/api/v1/auth/me")
-    assert r.status_code == 200, r.text
-    me = r.json()
-    assert me["username"] == "shared"
-    assert me["is_admin"] is False
+    assert r.status_code == 401
+    from starlette.requests import Request
+    identity = deps.get_current_user(Request({"type": "http", "method": "GET", "headers": []}))
+    assert identity.username == "shared" and identity.is_admin is False
 
     # The shared account exists in the store and is a REAL non-admin user.
     shared = user_store.get_by_username("shared")

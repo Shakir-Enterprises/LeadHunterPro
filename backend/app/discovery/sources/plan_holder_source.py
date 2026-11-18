@@ -54,11 +54,14 @@ import logging
 import pathlib
 import re
 import sys
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 from app.discovery.pdf_plan_holder_parser import (
+    STATUS_CANCELLED,
     STATUS_TOO_LARGE,
     PlanHolderRow,
     PdfPlanHolderParser,
@@ -108,6 +111,19 @@ MAX_PDFS = 10
 #: 4-page HR Green fixture is ~100 KB), so 12 MB is ~120x headroom — it exists
 #: to refuse a spec book, not to trim a large roster.
 MAX_PDF_BYTES = 12 * 1024 * 1024
+
+# Body slots span fetch -> ordered parse -> release, across concurrent jobs.
+# A parser waiting for its global slot still owns its raw-body slot.
+_BODY_SLOTS = threading.BoundedSemaphore(2)
+
+
+class _FetchedPdf:
+    def __init__(self, data: bytes | None) -> None:
+        self.data = data
+
+    def release(self) -> None:
+        self.data = None
+        _BODY_SLOTS.release()
 
 #: Default results asked of each provider per dork. Was 5, raised to 10 with
 #: MAX_PDFS: the lazy loop only ever surfaces unseen PDFs, so a richer result
@@ -264,6 +280,7 @@ class PlanHolderSource(BaseSource):
         dork_templates: tuple[str, ...] | None = None,
         yield_store: Any | None = None,
         candidate_store: Any | None = None,
+        cancel: Callable[[], bool] | None = None,
     ) -> None:
         """Configure the source.
 
@@ -295,6 +312,7 @@ class PlanHolderSource(BaseSource):
         )
         self._yield_store = yield_store
         self._candidate_store = candidate_store
+        self._cancel = cancel
         # Per-call search diagnostics: provider failures surfaced by the lazy
         # default search, reset at the top of every discover() so a stale
         # failure from an earlier pass never leaks into a later one.
@@ -353,6 +371,8 @@ class PlanHolderSource(BaseSource):
         skip_pdfs: set[str] | None = None,
         segment: str = "",
     ) -> tuple[SourceStatus, list[dict[str, Any]], dict[str, Any]]:
+        if self._cancelled():
+            return SourceStatus.EMPTY, [], {"source": self.source_name, "reason": "cancelled", "pdf_urls": []}
         if limit <= 0:
             return SourceStatus.EMPTY, [], {
                 "source": self.source_name,
@@ -442,35 +462,116 @@ class PlanHolderSource(BaseSource):
         # non-target state; a location-silent document is kept (no false drops).
         content_dropped = 0
 
-        # Fetch the working set concurrently (bounded workers) so a pass costs
-        # ~one slow-PDF latency instead of the sum of every PDF's timeout.
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            fetched_data = list(pool.map(self._fetch_bytes, targeted))
+        # Only two submitted fetches per call; the global body budget also
+        # bounds all calls together. Consume URL order before replenishing.
+        pool = ThreadPoolExecutor(max_workers=2)
+        pending = deque()
+        remaining = deque(targeted)
+        parsed_urls: list[str] = []
+        cancelled = False
 
-        for url, data in zip(targeted, fetched_data, strict=True):
-            if data is None:
-                fetch_failures += 1
-                continue
-            fetched += 1
-            result = self._parser.parse(data, source_url=url)
-            if result.rows:
-                if _content_out_of_region(result.report.state_codes, target_state):
-                    content_dropped += 1
-                    continue
-                kept = [r for r in result.rows if r.emails]
-                email_less += len(result.rows) - len(kept)
-                rows.extend(kept)
+        def submit_next() -> None:
+            if self._cancelled() or not remaining:
+                return
+            # Reserve in URL order before dispatch. Never wait for a second
+            # token while already holding a head result that needs parsing.
+            if pending:
+                acquired = _BODY_SLOTS.acquire(blocking=False)
             else:
-                # A reachable PDF with no usable rows is not a fetch failure —
-                # it is a layout/scan mismatch we cannot extract from yet.
-                # A document past MAX_PAGES is counted SEPARATELY: "too long to
-                # read" and "read, no table" are different facts, and merging
-                # them would hide a dork that keeps surfacing spec books behind
-                # a number that looks like ordinary template drift (§6).
-                if result.report.parse_status == STATUS_TOO_LARGE:
-                    parse_too_large += 1
+                acquired = False
+                while not acquired and not self._cancelled():
+                    acquired = _BODY_SLOTS.acquire(timeout=0.1)
+            if not acquired:
+                return
+            url = remaining.popleft()
+            try:
+                pending.append((url, pool.submit(self._fetch_buffer, url)))
+            except BaseException:
+                _BODY_SLOTS.release()
+                raise
+
+        try:
+            submit_next()
+            submit_next()
+            while pending:
+                if self._cancelled():
+                    cancelled = True
+                    break
+                url, future = pending[0]
+                try:
+                    payload = future.result(timeout=0.1)
+                except FutureTimeout:
+                    continue
+                pending.popleft()
+                del future
+                if payload is None:
+                    cancelled = True
+                    break
+                try:
+                    if self._cancelled():
+                        cancelled = True
+                        break
+                    if payload.data is None:
+                        fetch_failures += 1
+                        continue
+                    fetched += 1
+                    if isinstance(self._parser, PdfPlanHolderParser):
+                        result = self._parser.parse(payload.data, source_url=url, cancel=self._cancel)
+                    else:
+                        # Injectable parsers retain their original seam.
+                        result = self._parser.parse(payload.data, source_url=url)
+                    if result.report.parse_status == STATUS_CANCELLED:
+                        cancelled = True
+                        break
+                    parsed_urls.append(url)
+                    if result.rows:
+                        if _content_out_of_region(result.report.state_codes, target_state):
+                            content_dropped += 1
+                            continue
+                        kept = [r for r in result.rows if r.emails]
+                        email_less += len(result.rows) - len(kept)
+                        rows.extend(kept)
+                    else:
+                        # A reachable PDF with no usable rows is not a fetch failure —
+                        # it is a layout/scan mismatch we cannot extract from yet.
+                        # A document past MAX_PAGES is counted SEPARATELY: "too long to
+                        # read" and "read, no table" are different facts, and merging
+                        # them would hide a dork that keeps surfacing spec books behind
+                        # a number that looks like ordinary template drift (§6).
+                        if result.report.parse_status == STATUS_TOO_LARGE:
+                            parse_too_large += 1
+                        else:
+                            parse_unreadable += 1
+                finally:
+                    payload.release()
+                    del payload
+                    if not cancelled and not self._cancelled():
+                        submit_next()
+                        if len(pending) < 2:
+                            submit_next()
+        finally:
+            # Running HTTP calls cannot be force-stopped. Their late result
+            # callback frees the body slot; no replacement fetch is scheduled.
+            for _, future in pending:
+                if future.cancel():
+                    _BODY_SLOTS.release()
                 else:
-                    parse_unreadable += 1
+                    future.add_done_callback(self._discard_fetch)
+            pending.clear()
+            pool.shutdown(wait=False, cancel_futures=True)
+
+        cancelled = cancelled or self._cancelled()
+        if cancelled:
+            records = self._dedup([
+                self._to_company_record(r, discovery_dork=url_to_dork.get(r.source_url, ""))
+                for r in rows
+            ])
+            return SourceStatus.SUCCESS if records else SourceStatus.EMPTY, records[:limit], {
+                "source": self.source_name, "reason": "cancelled",
+                "pdf_urls": parsed_urls, "pdfs_fetched": fetched,
+                "pdfs_failed": fetch_failures, "pdfs_unreadable": parse_unreadable,
+                "pdfs_too_large": parse_too_large, "rows_emitted": len(records),
+            }
 
         if fetch_failures == len(targeted) and not rows:
             # Every PDF was found in search but none could be fetched — the
@@ -775,6 +876,27 @@ class PlanHolderSource(BaseSource):
         return urls, url_to_dork
 
     # -- fetch + parse ----------------------------------------------------
+
+    def _cancelled(self) -> bool:
+        return self._cancel is not None and self._cancel()
+
+    def _fetch_buffer(self, url: str) -> _FetchedPdf:
+        # The controller already reserved this token before submitting.
+        try:
+            return _FetchedPdf(None if self._cancelled() else self._fetch_bytes(url))
+        except BaseException:
+            _BODY_SLOTS.release()
+            raise
+
+    @staticmethod
+    def _discard_fetch(future) -> None:
+        if not future.cancelled():
+            try:
+                payload = future.result()
+            except BaseException:
+                return
+            if payload is not None:
+                payload.release()
 
     def _fetch_bytes(self, url: str) -> bytes | None:
         """Fetch ``url``; return the PDF bytes, or None on any failure.

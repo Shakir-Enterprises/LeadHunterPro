@@ -1,0 +1,14 @@
+[Unit]
+Description=LeadHunter Pro phone intelligence API
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/leadhunter/backend
+EnvironmentFile=/opt/leadhunter/.env
+ExecStart=/opt/leadhunter/venv/bin/uvicorn app.phone_intelligence_app:app --host 127.0.0.1 --port 8002
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

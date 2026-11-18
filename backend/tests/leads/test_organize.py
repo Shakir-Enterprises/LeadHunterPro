@@ -106,9 +106,9 @@ def test_set_meta_roundtrip_and_missing_email(tmp_path, monkeypatch):
     m = store.get_meta("a@x.com")
     assert m is not None
     assert m.folder == "Hot"
-    # tags trimmed, empty dropped, exact duplicates removed, order preserved
-    # (dedupe is case-sensitive by design — "TX" and "tx" are distinct tags).
-    assert m.tags == ["TX", "tx", "Hot"]
+    # Trim tags, drop empty entries, and dedupe case-insensitively while
+    # preserving the first spelling and the original order.
+    assert m.tags == ["TX", "Hot"]
 
     assert store.set_meta("nope@x.com", folder="Hot") is False
     assert store.get_meta("nope@x.com") is None

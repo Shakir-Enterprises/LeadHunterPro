@@ -8,6 +8,8 @@ P7 (pure-SQL search) has its own contracts in tests/phones/.
 
 from __future__ import annotations
 
+from tests.fixtures.query_fit_support import sourced_company
+
 from app.discovery.sources.status import SourceStatus
 from app.lead_research.models import (
     CompanyProfile,
@@ -24,7 +26,7 @@ def _dossier(email: str, *, industry: str = "general contractor",
     role, bound, score well above the nurture threshold)."""
     return LeadDossier(
         email=email, domain=email.split("@", 1)[1],
-        company=CompanyProfile(name="Acme", industry=industry, location=location),
+        company=sourced_company(name="Acme", industry=industry, location=location),
         person=PersonFindings(name="Jane", role="Owner", bound=True,
                               role_relevance=True),
         potential_score=score, recommendation="contact_now",
@@ -169,7 +171,7 @@ def test_run_full_instant_partial_chases_only_remainder(monkeypatch, tmp_path):
     _stock_shared(store, ["shared@x.com"])
 
     def _discover(trade, location, limit, skip_pdfs=None, yield_store=None,
-                  candidate_store=None):
+                  candidate_store=None, cancel=None):
         return (SourceStatus.SUCCESS,
                 [_record("New", "fresh@z.com", "z.com")],
                 {"pdf_urls": []})
@@ -200,7 +202,7 @@ def test_run_full_harvester_run_never_instant_serves(monkeypatch, tmp_path):
     _stock_shared(store, ["a@x.com"])
 
     def _empty(trade, location, limit, skip_pdfs=None, yield_store=None,
-               candidate_store=None):
+               candidate_store=None, cancel=None):
         return SourceStatus.SUCCESS, [], {"pdf_urls": []}
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _empty)
@@ -236,7 +238,7 @@ def test_second_search_never_double_serves(monkeypatch, tmp_path):
     _stock_shared(store, ["a@x.com"])
 
     def _empty(trade, location, limit, skip_pdfs=None, yield_store=None,
-               candidate_store=None):
+               candidate_store=None, cancel=None):
         return SourceStatus.SUCCESS, [], {"pdf_urls": []}
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _empty)

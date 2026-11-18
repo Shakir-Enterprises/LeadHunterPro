@@ -1,4 +1,4 @@
-"""Campaigns API (Phase E3) — create, watch, pause/resume, delete.
+"""Campaigns API (Phase E3) â€” create, watch, pause/resume, delete.
 
 The scheduler thread does the sending; these endpoints are the control
 surface. Every route is per-user isolated, and creation is honest about
@@ -99,6 +99,7 @@ def _available_lead_emails(
     """Pick unused, valid leads in discovery order across all folders or one."""
     from app.api.v1 import leads as leads_api
     from app.lead_research.scoring import regate_verdict
+    from app.core.config import settings
 
     if recommendation not in ("", "contact_now", "nurture"):
         raise HTTPException(422, "Unknown lead quality filter")
@@ -112,13 +113,18 @@ def _available_lead_emails(
             recommendation=recommendation or None,
             limit=500, offset=offset,
         )
-        candidates = [item["dossier"].email.strip().lower() for item in page]
-        blocked = _blocked_addresses(candidates)
+        from app.campaigns.company_recipients import company_recipients
+        suppressions = leads_api._store.deleted_emails() | leads_api._store.taken_by_others(user.id)
+        candidates = []
         for item in page:
-            email = item["dossier"].email.strip().lower()
-            verdict, _ = regate_verdict(item["dossier"])
+            primary = item["dossier"]
+            verdict, _ = regate_verdict(primary)
             if verdict == "skip" or (recommendation and verdict != recommendation):
                 continue
+            audience = company_recipients(primary, suppressions) if settings.EMAIL_EXTRA_RECIPIENTS_ENABLED else [primary]
+            candidates.extend(d.email.strip().lower() for d in audience)
+        blocked = _blocked_addresses(candidates) | suppressions
+        for email in candidates:
             if email and email not in used and email not in blocked:
                 picked.append(email)
                 used.add(email)
@@ -179,7 +185,7 @@ def create_campaign(
         if account["status"] != "connected":
             raise HTTPException(
                 status_code=409,
-                detail=f"account {account['email']} is {account['status']} — "
+                detail=f"account {account['email']} is {account['status']} â€” "
                        f"reconnect it first",
             )
     if body.delay_min_s > body.delay_max_s:
@@ -253,7 +259,7 @@ def create_campaign(
 def campaign_test_send(
     body: CampaignTestSendIn, user: User = Depends(require_email_access)
 ) -> dict:
-    """Send the DRAFT pitch to your own address — the spam check. The drafted
+    """Send the DRAFT pitch to your own address â€” the spam check. The drafted
     subject/body render with a sample lead, then go out immediately via the
     chosen account. Creates nothing: no campaign, no send row, no CRM event,
     and the recipient is never counted as already-emailed (so you can test as
@@ -268,7 +274,7 @@ def campaign_test_send(
     if account["status"] != "connected":
         raise HTTPException(
             status_code=409,
-            detail=f"account {account['email']} is {account['status']} — "
+            detail=f"account {account['email']} is {account['status']} â€” "
                    f"reconnect it first",
         )
     creds = email_store.get_credentials(body.account_id, user.id)
@@ -276,9 +282,9 @@ def campaign_test_send(
         creds.get("provider") != "smtp" and not creds["access_token"]
         and not creds["refresh_token"]
     ):
-        # Undecryptable tokens (key rotated) — honest reset, not a fake send.
+        # Undecryptable tokens (key rotated) â€” honest reset, not a fake send.
         raise HTTPException(status_code=409,
-                            detail="account credentials unreadable — reconnect the account")
+                            detail="account credentials unreadable â€” reconnect the account")
 
     ctx = sample_context()
     subject = render(body.subject, ctx)
@@ -292,7 +298,7 @@ def campaign_test_send(
         if not access_token:
             email_store.mark_status(body.account_id, user.id, "revoked")
             raise HTTPException(status_code=409,
-                                detail="token refresh failed — reconnect the account")
+                                detail="token refresh failed â€” reconnect the account")
 
     try:
         if creds.get("provider") == "smtp":
@@ -310,25 +316,25 @@ def campaign_test_send(
     except smtplib.SMTPAuthenticationError as exc:
         email_store.mark_status(body.account_id, user.id, "revoked")
         raise HTTPException(status_code=409, detail="SMTP login failed; reconnect this account") from exc
-    except Exception as exc:  # noqa: BLE001 — Gmail's error shape varies
+    except Exception as exc:  # noqa: BLE001 â€” Gmail's error shape varies
         if creds.get("provider") == "smtp":
             logger.warning("Campaign SMTP test send failed for account %d", body.account_id)
             raise HTTPException(status_code=502, detail="SMTP test send failed") from exc
         logger.warning("Campaign test send via %s failed: %s",
                        creds["email"], exc)
         email_store.mark_status(body.account_id, user.id, "revoked")
-        detail = f"Gmail refused the send — reconnect the account ({creds['email']})."
+        detail = f"Gmail refused the send â€” reconnect the account ({creds['email']})."
         resp = getattr(exc, "response", None)
         if resp is not None:
             try:
                 g = resp.json().get("error", {}).get("message", "")
                 if g:
                     detail = f"Gmail: {g[:300]}"
-            except Exception:  # noqa: BLE001 — non-JSON body
+            except Exception:  # noqa: BLE001 â€” non-JSON body
                 pass
         raise HTTPException(status_code=502, detail=detail) from exc
 
-    # A success clears any earlier 'revoked' flag — the account IS healthy.
+    # A success clears any earlier 'revoked' flag â€” the account IS healthy.
     email_store.mark_status(body.account_id, user.id, "connected")
     logger.info("POST /campaigns/test-send -> %s via %s",
                 body.to_email, creds["email"])
@@ -341,7 +347,7 @@ def spam_check(body: SpamCheckIn,
                user: User = Depends(require_email_access)) -> dict:
     """How spammy does this pitch look? The AI reads the rendered email as
     a deliverability expert (score, plain-words summary, findings with
-    fixes) and the rules engine always runs underneath — a blended
+    fixes) and the rules engine always runs underneath â€” a blended
     verdict, rules-only when the AI is down. Cached per script; creates
     nothing."""
     return spamcheck.check_endpoint(body.subject, body.body)
@@ -352,7 +358,7 @@ def spam_improve(body: SpamImproveIn,
                  user: User = Depends(require_email_access)) -> dict:
     """The one-click fix: the pitch rewritten without its spam triggers
     (AI best-effort, deterministic rules as the guaranteed fallback).
-    Nothing is scheduled or sent — the result goes back to the user's
+    Nothing is scheduled or sent â€” the result goes back to the user's
     editor for review."""
     return spamcheck.improve_endpoint(body.subject, body.body)
 
@@ -398,6 +404,21 @@ def available_leads(
     return {"emails": emails, "count": len(emails), "requested": count}
 
 
+def _resolve_sender(row: dict, accounts: dict[int, str], *, historical: bool = True) -> None:
+    """Prefer captured identity; an exact live account lookup is weaker evidence."""
+    aid = int(row.get("account_id") or 0)
+    address = row.get("sender_email") or ""
+    source = row.get("sender_source") or ""
+    if not address:
+        address = accounts.get(aid, "")
+        source = "current_account_metadata" if address else "unknown"
+    if not historical:
+        source = "planned_account" if address else "unknown"
+    row.update(sender_email=address, account_email=address,
+               sender_source=source, sender_deleted=aid > 0 and aid not in accounts)
+
+
+
 @router.get("/activity")
 def campaign_activity(
     limit: int = Query(100, ge=1, le=200),
@@ -408,7 +429,7 @@ def campaign_activity(
     accounts = {account["id"]: account["email"]
                 for account in get_email_store().list_for_user(user.id)}
     for row in rows:
-        row["account_email"] = accounts.get(row["account_id"], "")
+        _resolve_sender(row, accounts)
     return {"rows": rows}
 
 
@@ -442,9 +463,9 @@ def explore_campaign_activity(
         for account in get_email_store().list_for_user(user.id)
     }
     for row in result["rows"]:
-        row["account_email"] = accounts.get(row["account_id"], "")
+        _resolve_sender(row, accounts)
     for row in result["by_account"]:
-        row["account_email"] = accounts.get(row["account_id"], "")
+        _resolve_sender(row, accounts)
     return result
 
 
@@ -464,7 +485,7 @@ def campaign_recipient_timeline(
         for account in get_email_store().list_for_user(user.id)
     }
     for row in result["sends"]:
-        row["account_email"] = accounts.get(row["account_id"], "")
+        _resolve_sender(row, accounts, historical=bool(row.get("sent_at") or row.get("state") == "sent"))
     return result
 
 
@@ -518,7 +539,7 @@ def campaign_reply_content(
 @router.get("/track/{token}")
 def track_open(token: str) -> Response:
     """The open-tracking pixel: an invisible 1x1 GIF named by an
-    HMAC-signed send id. Deliberately UNAUTHENTICATED — an <img> tag
+    HMAC-signed send id. Deliberately UNAUTHENTICATED â€” an <img> tag
     carries no JWT; the signature in the token is the auth. A random or
     forged URL gets the same gif and marks nothing (no probing oracle).
     The store filters fires by time: the sender's own just-sent copy and
@@ -545,6 +566,8 @@ def _campaign_detail(store, campaign_id: int, user: User,
     sends = store.sends(campaign_id, user.id) or []
     c["account_email"] = by_id.get(c["account_id"], "")
     c["account_emails"] = [by_id[a] for a in c["account_ids"] if a in by_id]
+    for s in sends:
+        _resolve_sender(s, by_id, historical=bool(s.get("sent_at") or s.get("state") == "sent"))
     c["sends"] = sends
     c["followups"] = store.followups(campaign_id)
     return c
@@ -559,6 +582,19 @@ def get_campaign(campaign_id: int,
     if c is None:
         raise HTTPException(status_code=404, detail="no such campaign")
     return c
+
+
+@router.get("/{campaign_id}/drafts")
+def get_saved_campaign_drafts(campaign_id: int, limit: int = Query(200, ge=1, le=1000),
+                             offset: int = Query(0, ge=0),
+                             user: User = Depends(require_email_access)) -> dict:
+    from app.auth import dependencies as auth_deps
+    if getattr(auth_deps, "multi_tenant_enabled", lambda: False)():
+        raise HTTPException(503, "Draft preparation requires the supported campaign worker")
+    rows = get_campaign_store().prepared_drafts(campaign_id, user.id, limit=limit, offset=offset)
+    if rows is None:
+        raise HTTPException(404, "No such campaign")
+    return {"drafts": rows, "limit": limit, "offset": offset}
 
 
 @router.get("/{campaign_id}/bounces")
@@ -639,6 +675,46 @@ def update_campaign(
     if c is None:
         raise HTTPException(status_code=404, detail="no such campaign")
     return c
+
+
+@router.post("/retry-all-failed")
+def retry_all_failed_campaigns(user: User = Depends(require_email_access)) -> dict:
+    """Re-queue all failed sends across all user campaigns back to 'pending'."""
+    _require_sending_available()
+    store = get_campaign_store()
+    retried = store.retry_all_failed(user.id)
+    logger.info("user %s retried %d failed sends across all campaigns", user.username, retried)
+    return {"retried": retried}
+
+
+@router.post("/{campaign_id}/retry-failed")
+def retry_campaign_failed(campaign_id: int,
+                          user: User = Depends(require_email_access)) -> dict:
+    """Re-queue all failed sends in this campaign back to 'pending'."""
+    store = get_campaign_store()
+    c = store.get(campaign_id, user.id)
+    if c is None:
+        raise HTTPException(status_code=404, detail="no such campaign")
+    _require_sending_available()
+    retried = store.retry_failed(campaign_id, user.id)
+    logger.info("campaign %d retried %d failed sends by %s", campaign_id, retried, user.username)
+    return {"id": campaign_id, "retried": retried}
+
+
+@router.post("/{campaign_id}/sends/{send_id}/retry")
+def retry_campaign_send(campaign_id: int, send_id: int,
+                        user: User = Depends(require_email_access)) -> dict:
+    """Re-queue a specific failed send in this campaign back to 'pending'."""
+    store = get_campaign_store()
+    c = store.get(campaign_id, user.id)
+    if c is None:
+        raise HTTPException(status_code=404, detail="no such campaign")
+    _require_sending_available()
+    retried = store.retry_failed(campaign_id, user.id, send_id=send_id)
+    if retried == 0:
+        raise HTTPException(status_code=404, detail="Send not found or not in failed state")
+    logger.info("campaign %d send %d retried by %s", campaign_id, send_id, user.username)
+    return {"id": campaign_id, "send_id": send_id, "retried": retried}
 
 
 @router.post("/{campaign_id}/pause")

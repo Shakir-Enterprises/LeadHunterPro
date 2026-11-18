@@ -536,6 +536,13 @@ class DirectoryCrawlSource(BaseSource):
         one (CLAUDE.md §4: every source is replaceable).
         """
         host = self._host_key(profile.website)
+        direct_emails = []
+        if profile.email:
+            from app.email.email_cleaner import is_acceptable_email
+            em = profile.email.strip().lower()
+            if is_acceptable_email(em):
+                direct_emails.append(em)
+
         return {
             "company_name": profile.name,
             "website": profile.website,
@@ -550,6 +557,7 @@ class DirectoryCrawlSource(BaseSource):
             "data_provenance": f"crawl:{host}" if host else "crawl",
             "discovery_reason": f"Crawled from {seed.name} ({seed.url})",
             "confidence": classification.get("confidence", 0.0) or profile.confidence,
+            "direct_emails": direct_emails,
         }
 
     async def health_check(self) -> dict[str, Any]:

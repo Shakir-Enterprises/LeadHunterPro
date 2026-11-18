@@ -278,7 +278,7 @@ def test_discovery_never_serves_deleted_or_taken_from_cache(
     ])
 
     def _should_not_run(trade, location, limit, skip_pdfs=None,
-                        yield_store=None, candidate_store=None):
+                        yield_store=None, candidate_store=None, cancel=None):
         raise AssertionError("cache has a servable lead — no live discovery needed")
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _should_not_run)
@@ -308,7 +308,7 @@ def test_discovery_fresh_gate_drops_deleted_and_taken(
     store.save(_mk("theirs@y.com"), user_id="alice")
 
     def _discover(trade, location, limit, skip_pdfs=None,
-                  yield_store=None, candidate_store=None):
+                  yield_store=None, candidate_store=None, cancel=None):
         records = [
             _record("D", "deleted@x.com", "x.com"),
             _record("T", "theirs@y.com", "y.com"),

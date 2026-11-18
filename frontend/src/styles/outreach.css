@@ -1,0 +1,1091 @@
+.outreach-page-header{
+display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:18px
+}
+
+.campaigns-page{
+  max-width:1560px
+}
+
+.campaign-workbench{
+display:grid;
+  grid-template-columns:220px minmax(0,1fr);
+  gap:26px;
+  margin-top:26px;
+  align-items:start
+}
+
+.campaign-lifecycle-rail{
+position:sticky;
+  top:20px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--surface);
+  padding:18px 12px
+}
+
+.campaign-rail-heading{
+display:flex;
+  align-items:center;
+  gap:10px;
+  color:var(--accent);
+  padding-inline:8px
+}
+
+.campaign-rail-heading h2{
+  font-size:21px;
+  font-weight:500;
+  color:var(--ink)
+}
+
+.campaign-rail-intro{
+max-width:26ch;
+  margin:10px 8px 18px;
+  font-size:13px;
+  color:var(--muted);
+  line-height:1.65
+}
+
+.campaign-lifecycle-list{
+  display:flex;
+  flex-direction:column;
+  gap:6px
+}
+
+.campaign-lifecycle-list>button{
+display:grid;
+  grid-template-columns:18px minmax(0,1fr) auto;
+  align-items:center;
+  gap:10px;
+  min-height:66px;
+  padding:11px 10px;
+  border:1px solid transparent;
+  border-radius:8px;
+  background:transparent;
+  color:var(--muted);
+  text-align:left;
+  transition:background-color .16s,border-color .16s,color .16s
+}
+
+.campaign-lifecycle-list>button:hover{
+  background:var(--surface)
+}
+
+.campaign-lifecycle-list>button[aria-pressed="true"]{
+background:var(--accent-soft);
+  border-color:color-mix(in srgb,var(--accent) 22%,var(--line));
+  color:var(--accent);
+  box-shadow:none
+}
+
+.campaign-lifecycle-list strong{
+  display:block;
+  font-size:13px;
+  font-weight:600;
+  color:var(--ink)
+}
+
+.campaign-lifecycle-list small{
+  display:block;
+  font-size:12px;
+  line-height:1.6;
+  margin-top:3px;
+  color:var(--muted)
+}
+
+.campaign-lifecycle-list b{
+display:grid;
+  place-items:center;
+  min-width:28px;
+  min-height:26px;
+  padding:2px 6px;
+  border-radius:6px;
+  background:var(--surface-soft);
+  color:var(--ink);
+  font-size:13px;
+  font-weight:600;
+  font-variant-numeric:tabular-nums
+}
+
+.campaign-rail-note{
+display:flex;
+  align-items:flex-start;
+  gap:10px;
+  margin:18px 8px 0;
+  padding-top:16px;
+  border-top:1px solid var(--line);
+  color:var(--muted)
+}
+
+.campaign-rail-note svg{
+  flex-shrink:0;
+  margin-top:2px
+}
+
+.campaign-rail-note p{
+  font-size:12px;
+  line-height:1.75
+}
+
+.campaign-work-list{
+  min-width:0
+}
+
+.campaign-work-list-heading{
+display:flex;
+  flex-wrap:wrap;
+  justify-content:space-between;
+  align-items:center;
+  gap:12px;
+  margin-bottom:16px
+}
+
+.campaign-work-list-heading h2{
+  font-size:25px;
+  font-weight:500;
+  letter-spacing:-.5px
+}
+
+.campaign-work-list-heading p{
+  margin-top:6px;
+  color:var(--muted);
+  font-size:12px
+}
+
+.campaign-sync-note{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  font-size:12px;
+  color:var(--muted)
+}
+
+.campaign-sync-note>span{
+  width:6px;
+  height:6px;
+  background:var(--positive);
+  border-radius:50%
+}
+
+.campaign-toolbar{
+display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:var(--surface);
+  padding:12px
+}
+
+.campaign-toolbar input{
+  min-height:44px;
+  font-size:13px
+}
+
+.campaign-results-count{
+  font-size:12px;
+  color:var(--muted)
+}
+
+.campaign-list{
+display:flex;
+  flex-direction:column;
+  gap:16px
+}
+
+.campaign-run{
+padding:22px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--surface);
+  box-shadow:0 2px 8px color-mix(in srgb,var(--ink) 3%,transparent)
+}
+
+.campaign-run>div:first-child{
+padding-bottom:18px;
+  border-bottom:1px solid var(--line)
+}
+
+.campaign-run h2{
+  font-size:21px;
+  font-weight:500;
+  letter-spacing:-.4px
+}
+
+.campaign-run>div:first-child p{
+  font-size:12px;
+  line-height:1.7
+}
+
+.campaign-run>div:first-child button{
+  min-height:44px;
+  border-radius:6px;
+  font-size:12px
+}
+
+.campaign-stage-track{
+  gap:0;
+  border:1px solid var(--line);
+  border-radius:6px;
+  background:var(--surface-soft);
+  overflow:hidden
+}
+
+.campaign-stage-track>div{
+  padding:19px;
+  border:0;
+  border-radius:0;
+  box-shadow:none;
+  background:transparent
+}
+
+.campaign-stage-track>div+div{
+  border-left:1px solid var(--line)
+}
+
+.campaign-stage-track .h-2{
+  height:5px
+}
+
+.campaign-stage-track>div>div:last-child{
+  gap:10px;
+  flex-wrap:wrap
+}
+
+.campaign-stage-track [class*="rounded-full"]{
+  font-weight:500
+}
+
+.campaign-builder{
+background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:12px;
+  padding:26px;
+  box-shadow:none
+}
+
+.campaign-builder>div:first-child{
+  padding-bottom:20px;
+  border-bottom:1px solid var(--line)
+}
+
+.campaign-builder>div:first-child h2{
+  font-size:26px;
+  font-weight:500;
+  letter-spacing:-.5px
+}
+
+.campaign-builder [aria-label="Campaign setup steps"]{
+  gap:0;
+  border:1px solid var(--line);
+  border-radius:6px;
+  overflow:hidden
+}
+
+.campaign-builder [aria-label="Campaign setup steps"] button{
+border:0;
+  border-radius:0;
+  min-height:68px;
+  padding:10px 8px;
+  background:var(--surface-soft);
+  color:var(--muted);
+  font-size:13px;
+  line-height:1.45
+}
+
+.campaign-builder [aria-label="Campaign setup steps"] button+button{
+  border-left:1px solid var(--line)
+}
+
+.campaign-builder [aria-label="Campaign setup steps"] button[aria-current="step"]{
+  background:var(--accent-soft);
+  color:var(--accent);
+  box-shadow:inset 0 -3px var(--accent)
+}
+
+.campaign-builder input:not([type="checkbox"]),.campaign-builder select{
+  min-height:46px;
+  font-size:13px
+}
+
+.campaign-builder textarea{
+  padding:14px;
+  font-size:14px;
+  line-height:1.75
+}
+
+.campaign-builder label{
+  line-height:1.65
+}
+
+.campaign-builder [aria-pressed="true"]{
+  background:var(--accent-soft);
+  border-color:var(--accent)
+}
+
+.mail-workspace{
+  max-width:1640px;
+  padding-bottom:26px
+}
+
+.mail-folder-toolbar{
+border:1px solid var(--line);
+  background:var(--surface);
+  border-radius:10px;
+  padding:8px;
+  gap:5px
+}
+
+.mail-folder-toolbar>button{
+  min-height:44px;
+  padding-inline:14px;
+  font-size:13px;
+  border-radius:6px
+}
+
+.mail-folder-toolbar>button[aria-pressed="true"]{
+  background:var(--accent-soft);
+  color:var(--accent);
+  font-weight:600
+}
+
+.mail-folder-toolbar form{
+  min-width:min(280px,100%)
+}
+
+.mail-folder-toolbar form input{
+  min-height:44px;
+  background:var(--surface)
+}
+
+.mail-split-view{
+gap:0;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--surface);
+  min-height:380px;
+  overflow:hidden;
+  grid-template-columns:minmax(330px,.5fr) minmax(0,1fr)
+}
+
+.mail-split-view>.ui-panel{
+  border:0;
+  border-radius:0;
+  box-shadow:none;
+  background:var(--surface)
+}
+
+.mail-message-list{
+  border-right:1px solid var(--line)!important
+}
+
+.mail-list-heading{
+display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:14px;
+  padding:16px 18px;
+  min-height:58px;
+  border-bottom:1px solid var(--line);
+  background:var(--surface-soft)
+}
+
+.mail-list-heading>span{
+  font-size:17px;
+  font-family:"Outfit Variable",sans-serif;
+  font-weight:500;
+  color:var(--ink)
+}
+
+.mail-list-heading small{
+  color:var(--muted);
+  font-size:12px
+}
+
+.mail-message-row{
+display:grid;
+  grid-template-columns:40px minmax(0,1fr);
+  padding:8px 18px 8px 6px;
+  align-items:center;
+  border-bottom:1px solid var(--line);
+  transition:background-color .16s
+}
+
+.mail-message-row:hover{
+  background:var(--surface-soft)
+}
+
+.mail-message-row.is-selected{
+  background:var(--accent-soft);
+  box-shadow:inset 3px 0 var(--accent)
+}
+
+.mail-star-button{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  width:44px;
+  height:44px;
+  border:0;
+  background:transparent;
+  border-radius:6px
+}
+
+.mail-star-button:hover:not(:disabled){
+  background:var(--surface-soft)
+}
+
+.mail-message-select{
+  padding:11px 0;
+  display:block;
+  width:100%;
+  min-width:0;
+  text-align:left;
+  border:0;
+  background:transparent;
+  border-radius:4px
+}
+
+.mail-message-meta{
+  display:flex;
+  align-items:center;
+  gap:12px
+}
+
+.mail-message-sender{
+font-size:14px;
+  font-weight:400;
+  color:var(--ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+
+.mail-message-date{
+  margin-left:auto;
+  flex-shrink:0;
+  color:var(--muted);
+  font-size:12px
+}
+
+.mail-message-subject{
+display:flex;
+  align-items:center;
+  gap:7px;
+  font-size:14px;
+  color:var(--ink);
+  margin-top:6px
+}
+
+.mail-message-subject-text{
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+
+.mail-message-row.is-unread .mail-message-sender,.mail-message-row.is-unread .mail-message-subject{
+  font-weight:600
+}
+
+.mail-unread-dot{
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:var(--accent);
+  flex-shrink:0
+}
+
+.mail-message-snippet{
+font-size:13px;
+  line-height:1.65;
+  color:var(--muted);
+  margin-top:6px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+
+.mail-message-list>div:last-child button{
+  min-height:44px;
+  font-size:12px
+}
+
+.mail-reading-pane>div:first-child>.p-5{
+  padding:30px
+}
+
+.mail-reading-pane .mail-reading-subject{
+  font-size:28px;
+  font-weight:500;
+  line-height:1.3;
+  letter-spacing:-.5px;
+  margin-bottom:17px;
+  color:var(--ink)
+}
+
+.mail-reading-pane .mail-reading-subject~p{
+  font-size:12px;
+  line-height:1.8;
+  overflow-wrap:anywhere
+}
+
+.mail-reading-pane .mail-reading-actions{
+  border-bottom:1px solid var(--line);
+  padding-bottom:20px;
+  margin-top:22px;
+  gap:8px
+}
+
+.mail-reading-actions>button{
+  min-height:44px;
+  border-radius:6px;
+  padding-inline:13px
+}
+
+.mail-reading-pane pre{
+  max-width:78ch;
+  font-size:15px;
+  line-height:1.85;
+  color:var(--body-ink);
+  overflow-wrap:anywhere
+}
+
+.mail-reading-pane iframe{
+  background:#fff;
+  border-radius:6px
+}
+
+.mail-reading-empty{
+min-height:350px;
+  align-items:flex-start;
+  text-align:left;
+  padding:38px
+}
+
+.mail-reading-empty>svg{
+  width:40px;
+  height:40px;
+  color:var(--accent);
+  opacity:1;
+  margin-bottom:25px
+}
+
+.mail-reading-empty h2{
+max-width:370px;
+  color:var(--ink);
+  font-size:29px;
+  font-weight:500;
+  line-height:1.2;
+  letter-spacing:-.6px
+}
+
+.mail-reading-empty p{
+  max-width:38ch;
+  color:var(--muted);
+  font-size:14px;
+  line-height:1.8;
+  margin-top:15px
+}
+
+.mail-empty-state{
+  max-width:690px;
+  padding:35px;
+  margin-top:28px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:var(--surface)
+}
+
+.mail-empty-state>svg{
+  color:var(--accent);
+  margin-bottom:22px
+}
+
+.mail-empty-state h2{
+  font-size:25px;
+  font-weight:500
+}
+
+.mail-empty-state p{
+  color:var(--muted);
+  margin:12px 0 22px;
+  font-size:14px;
+  line-height:1.75
+}
+
+.mail-composer{
+background:var(--surface);
+  border:1px solid var(--line);
+  padding:26px;
+  border-radius:14px;
+  box-shadow:var(--shadow-popover)
+}
+
+.mail-composer>div:first-child{
+  padding-bottom:20px;
+  border-bottom:1px solid var(--line)
+}
+
+.mail-composer h3{
+  font-size:28px;
+  font-weight:500;
+  letter-spacing:-.5px
+}
+
+.mail-composer textarea{
+  font-size:14px;
+  line-height:1.8;
+  min-height:230px
+}
+
+.mail-composer input{
+  min-height:46px
+}
+
+.mail-composer>div:last-child{
+  padding-top:20px;
+  border-top:1px solid var(--line)
+}
+
+.mail-composer>div:last-child button{
+  min-height:44px;
+  border-radius:6px
+}
+
+.mail-compose-account{
+display:flex;
+  align-items:center;
+  gap:8px;
+  color:var(--body-ink);
+  background:var(--surface-soft);
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:10px 12px;
+  font-size:13px;
+  overflow-wrap:anywhere;
+  margin:14px 0 20px
+}
+
+.email-history{
+  max-width:1540px
+}
+
+.outreach-record-layout{
+display:grid;
+  grid-template-columns:255px minmax(0,1fr);
+  gap:24px;
+  margin-top:26px;
+  align-items:start
+}
+
+.outreach-record-content{
+  min-width:0
+}
+
+.email-history .activity-filter-panel{
+  position:sticky;
+  top:20px;
+  margin-top:0;
+  padding:20px;
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:8px
+}
+
+.email-history .activity-view-tabs{
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+  margin:-8px -8px 23px;
+  padding:0 0 16px;
+  border-bottom:1px solid var(--line)
+}
+
+.email-history .activity-view-tabs>button{
+display:flex;
+  flex-direction:column;
+  justify-content:center;
+  min-height:60px;
+  border:1px solid transparent;
+  border-radius:8px;
+  padding:11px 14px;
+  background:transparent;
+  text-align:left;
+  transition:background-color .16s,border-color .16s
+}
+
+.email-history .activity-view-tabs>button[aria-selected="true"]{
+  background:var(--accent-soft);
+  color:var(--accent);
+  box-shadow:inset 3px 0 var(--accent)
+}
+
+.email-history .activity-view-tabs>button>span:first-child{
+  font-size:14px;
+  font-weight:600
+}
+
+.email-history .activity-view-tabs>button>span:last-child{
+  margin-top:4px;
+  font-size:12px;
+  line-height:1.6
+}
+
+.email-history .activity-filter-fields{
+  display:flex;
+  flex-direction:column;
+  gap:17px;
+  margin:0
+}
+
+.email-history .activity-filter-panel label{
+  font-size:12px;
+  line-height:1.6
+}
+
+.email-history .activity-filter-panel form{
+  gap:10px;
+  padding-top:18px;
+  border-top:1px solid var(--line);
+  margin-top:22px
+}
+
+.email-history .activity-filter-panel form label{
+  min-width:0;
+  flex:1 0 100%
+}
+
+.email-history .activity-filter-panel form button{
+  flex:1
+}
+
+.email-history .activity-results-panel{
+margin-top:0;
+  padding:22px;
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:12px
+}
+
+.email-history .activity-results-panel h2{
+  font-size:25px;
+  font-weight:500;
+  letter-spacing:-.4px
+}
+
+.email-history .activity-table-scroll{
+  border-radius:6px;
+  border-color:var(--line)
+}
+
+.email-history .activity-table-scroll table{
+  min-width:790px
+}
+
+.email-history .activity-table-scroll th{
+  padding:16px 14px;
+  background:var(--surface-soft);
+  font-size:12px;
+  color:var(--muted)
+}
+
+.email-history .activity-table-scroll td{
+padding:15px 14px;
+  font-size:13px;
+  line-height:1.65
+}
+
+.email-history .activity-table-scroll tbody tr:hover{
+  background:var(--surface-soft)
+}
+
+.email-history .activity-table-scroll td button{
+  min-height:44px;
+  padding-inline:0
+}
+
+.email-history .activity-totals{
+  margin-top:22px;
+  gap:18px
+}
+
+.email-history .activity-totals>section{
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:23px;
+  background:var(--surface)
+}
+
+.email-history .activity-totals h2{
+  font-size:20px;
+  font-weight:500
+}
+
+.email-history .activity-totals button{
+  min-height:44px
+}
+
+.email-record-surface{
+  background:var(--surface);
+  padding:28px;
+  border-radius:10px;
+  border:1px solid var(--line)
+}
+
+.email-record-surface h2{
+  font-size:27px;
+  font-weight:500
+}
+
+@media(max-width:1200px){
+  .campaign-workbench{
+    grid-template-columns:205px minmax(0,1fr);
+    gap:24px
+  }
+  .campaign-run{
+    padding:20px
+  }
+  .campaign-stage-track{
+    grid-template-columns:1fr
+  }
+  .campaign-stage-track>div+div{
+    border-left:0;
+    border-top:1px solid var(--line)
+  }
+  .outreach-record-layout{
+    grid-template-columns:235px minmax(0,1fr);
+    gap:22px
+  }
+  .mail-reading-empty{
+    padding:32px
+  }
+}
+
+@media(max-width:1023px){
+  .mail-split-view{
+    grid-template-columns:minmax(0,1fr)
+  }
+  .mail-message-list{
+    border-right:0!important
+  }
+  .campaign-workbench{
+    grid-template-columns:1fr;
+    gap:24px
+  }
+  .campaign-lifecycle-rail{
+    position:static;
+    padding-top:15px
+  }
+  .campaign-rail-heading,.campaign-rail-intro,.campaign-rail-note{
+    display:none
+  }
+  .campaign-lifecycle-list{
+    display:grid;
+    grid-template-columns:repeat(3,minmax(0,1fr));
+    gap:8px
+  }
+  .campaign-lifecycle-list>button{
+    min-height:70px;
+    background:var(--surface);
+    border:1px solid var(--line);
+    padding:10px
+  }
+  .campaign-lifecycle-list>button[aria-pressed="true"]{
+    border-color:var(--accent)
+  }
+  .campaign-stage-track{
+    grid-template-columns:repeat(2,minmax(0,1fr))
+  }
+  .campaign-stage-track>div+div{
+    border-top:0;
+    border-left:1px solid var(--line)
+  }
+  .outreach-record-layout{
+    grid-template-columns:1fr
+  }
+  .email-history .activity-filter-panel{
+    position:static
+  }
+  .email-history .activity-view-tabs{
+    display:grid;
+    grid-template-columns:repeat(4,minmax(0,1fr));
+    margin:0 0 20px;
+    gap:5px
+  }
+  .email-history .activity-filter-fields{
+    display:grid;
+    grid-template-columns:repeat(2,minmax(0,1fr))
+  }
+  .email-history .activity-filter-panel form label{
+    flex:1
+  }
+  .email-history .activity-filter-panel form button{
+    flex:initial
+  }
+}
+
+@media(max-width:700px){
+  .campaign-workbench{
+    margin-top:24px
+  }
+  .campaign-lifecycle-list{
+    grid-template-columns:repeat(2,minmax(0,1fr))
+  }
+  .campaign-lifecycle-list>button{
+    grid-template-columns:minmax(0,1fr) auto;
+    padding:12px;
+    gap:8px;
+    min-height:77px
+  }
+  .campaign-lifecycle-list>button>svg{
+    display:none
+  }
+  .campaign-lifecycle-list strong{
+    font-size:12px
+  }
+  .campaign-lifecycle-list small{
+    font-size:12px
+  }
+  .campaign-work-list-heading h2{
+    font-size:23px
+  }
+  .campaign-sync-note{
+    width:100%
+  }
+  .campaign-toolbar>div{
+    width:100%
+  }
+  .campaign-toolbar>div>.relative{
+    min-width:0;
+    max-width:none;
+    width:100%
+  }
+  .campaign-run,.campaign-builder{
+    padding:18px
+  }
+  .campaign-run h2{
+    font-size:19px
+  }
+  .campaign-stage-track{
+    grid-template-columns:1fr
+  }
+  .campaign-stage-track>div+div{
+    border-left:0;
+    border-top:1px solid var(--line)
+  }
+  .campaign-stage-track>div{
+    padding:16px
+  }
+  .campaign-builder [aria-label="Campaign setup steps"] button:nth-child(4){
+    border-left:0
+  }
+  .campaign-builder [aria-label="Campaign setup steps"] button:nth-child(n+4){
+    border-top:1px solid var(--line)
+  }
+  .mail-workspace{
+    padding-bottom:18px
+  }
+  .mail-split-view{
+    min-height:440px
+  }
+  .mail-folder-toolbar>button{
+    padding-inline:10px;
+    font-size:12px
+  }
+  .mail-folder-toolbar form{
+    margin-top:5px
+  }
+  .mail-folder-toolbar form input{
+    width:100%
+  }
+  .mail-message-row{
+    padding-right:13px
+  }
+  .mail-reading-pane>div:first-child>.p-5{
+    padding:20px
+  }
+  .mail-reading-pane .mail-reading-subject{
+    font-size:24px
+  }
+  .mail-composer{
+    padding:21px
+  }
+  .outreach-record-layout{
+    margin-top:24px
+  }
+  .email-history .activity-view-tabs{
+    grid-template-columns:repeat(2,minmax(0,1fr))
+  }
+  .email-history .activity-filter-panel,.email-history .activity-results-panel{
+    padding:18px
+  }
+  .email-history .activity-filter-fields{
+    grid-template-columns:1fr
+  }
+  .email-history .activity-filter-panel form label{
+    flex-basis:100%
+  }
+  .email-history .activity-filter-panel form button{
+    flex:1
+  }
+  .email-history .activity-totals>section{
+    padding:20px
+  }
+}
+
+
+/* Refined feedback and semantic follow-up colors share the workspace themes. */
+.campaigns-page{
+  --outreach-followup:#675294;
+  --outreach-followup-soft:#f0ebf8;
+}
+html[data-theme="dark"] .campaigns-page{
+  --outreach-followup:#d4c4f1;
+  --outreach-followup-soft:#40364f;
+}
+.campaigns-page [class*="text-purple-"]{color:var(--outreach-followup)}
+.campaigns-page [class*="bg-purple-500/"]{background:var(--outreach-followup-soft)}
+.campaigns-page [class*="border-purple-"]{border-color:color-mix(in srgb,var(--outreach-followup) 35%,var(--line))}
+.campaigns-page [class~="bg-purple-400"]{background:var(--outreach-followup)}
+.campaigns-page :is([class~="text-[10px]"],[class~="text-[11px]"],[class~="text-[11.5px]"]){font-size:12px}
+.campaign-sync-note.is-unavailable{color:var(--danger)}
+.campaign-sync-note.is-unavailable>span{background:var(--danger)}
+.campaign-sync-note.is-refreshing{color:var(--muted)}
+.campaign-sync-note.is-refreshing>span{background:var(--warning)}
+.campaign-builder-progress{display:flex;align-items:center;gap:14px;margin-top:14px;color:var(--muted);font-size:12px}
+.campaign-builder-progress progress{width:120px;height:5px;accent-color:var(--accent)}
+.campaign-builder-progress p{margin:0;line-height:1.65}
+.campaigns-page button[aria-label="Dismiss notice"],.campaign-builder button[aria-label="Close campaign setup"],.mail-workspace button[aria-label="Dismiss notice"]{display:inline-grid;place-items:center;min-width:44px;min-height:44px;margin:-8px;color:var(--muted);border-radius:8px}
+.campaigns-page button[aria-label="Dismiss notice"]:hover,.campaign-builder button[aria-label="Close campaign setup"]:hover,.mail-workspace button[aria-label="Dismiss notice"]:hover{background:var(--surface-soft);color:var(--ink)}
+.mail-reading-pane>div:first-child>.px-5>button{min-height:44px;font-size:13px}
+.mail-list-empty{padding:28px 20px;color:var(--muted);font-size:13px;line-height:1.7}
+.mail-list-empty strong{display:block;color:var(--ink);font-size:15px;font-weight:600;margin-bottom:6px}
+.mail-list-empty p{margin:0}
+.mail-list-empty button{margin-top:14px;color:var(--accent);font-weight:600;min-height:44px}
+.mail-workspace :is(.outreach-page-header button,.mail-composer button,.mail-reading-pane button){min-height:44px}
+.mail-composer :is(input,textarea){font-size:14px}
+.mail-composer label{font-size:13px;font-weight:600;color:var(--body-ink)}
+.email-history .activity-filter-panel input,.email-history .activity-filter-panel select{font-size:13px}
+.email-history .activity-view-tabs>button[aria-selected="true"]{border-color:color-mix(in srgb,var(--accent) 22%,var(--line));box-shadow:none}
+@media(max-width:700px){
+  .campaign-lifecycle-rail{padding:10px;border-top:1px solid var(--line)}
+  .campaign-builder-progress{align-items:flex-start;flex-direction:column;gap:8px}
+  .campaign-builder-progress progress{width:100%}
+  .mail-reading-empty{padding:26px}
+  .mail-workspace :is(input,select,textarea){font-size:16px}
+  .mail-composer{max-height:calc(100dvh - 32px);overflow-y:auto;overscroll-behavior:contain}
+  .mail-composer textarea{min-height:180px}
+}
+
+@media(prefers-reduced-motion:reduce){
+  .campaigns-page *,.mail-workspace *,.email-history *{
+    transition-duration:.01ms!important;
+    animation-duration:.01ms!important
+  }
+}

@@ -1,3 +1,4 @@
+import "../styles/outreach.css";
 import { FormEvent, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -36,6 +37,7 @@ export default function Execute() {
   const [saveFolder, setSaveFolder] = useState("");
   const [apiKey, setApiKey] = useState(getStoredApiKey());
   const [showKey, setShowKey] = useState(false);
+  const [keySaved, setKeySaved] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [formError, setFormError] = useState("");
   const availability = useQuery({
@@ -43,6 +45,7 @@ export default function Execute() {
     queryFn: () => api.researchAvailability(),
     refetchInterval: 10_000,
   });
+  const researchAvailable = availability.data?.enabled === true && !availability.isError;
 
   // Restore the active job after a refresh / dashboard round-trip: the jobId is
   // persisted per user, so the live activity view comes right back.
@@ -106,7 +109,7 @@ export default function Execute() {
     queryKey: ["job", jobId],
     queryFn: () => api.getJob(jobId!),
     enabled: !!jobId,
-    retry: true,
+    retry: (attempt, error) => !(error instanceof ApiError && error.status === 404) && attempt < 5,
     retryDelay: 2000,
     refetchInterval: (q) => {
       const s = q.state.data?.state;
@@ -114,9 +117,9 @@ export default function Execute() {
     },
   });
 
-  const cancel = useMutation({ mutationFn: () => api.cancelJob(jobId!) });
-  const pause = useMutation({ mutationFn: () => api.pauseJob(jobId!) });
   const qc = useQueryClient();
+  const cancel = useMutation({ mutationFn: () => api.cancelJob(jobId!), onSuccess: () => qc.invalidateQueries({ queryKey: ["job", jobId] }) });
+  const pause = useMutation({ mutationFn: () => api.pauseJob(jobId!), onSuccess: () => qc.invalidateQueries({ queryKey: ["job", jobId] }) });
   // Continue (failed/interrupted) flips the job back to running — refetch
   // immediately so the live poll re-engages from the new running state.
   const resume = useMutation({
@@ -145,7 +148,15 @@ export default function Execute() {
     if (create.isPending) return;
     // Custom dropdowns can't use the native required attribute — validate here.
     if (!trade.trim() || !location.trim()) {
-      setFormError("Pick a trade and a location before executing.");
+      setFormError("Choose a trade and location before starting research.");
+      return;
+    }
+    if (!Number.isInteger(targetEmails) || targetEmails < 1 || targetEmails > maxTargets) {
+      setFormError(`Choose a whole-number target between 1 and ${maxTargets}.`);
+      return;
+    }
+    if (!researchAvailable) {
+      setFormError(availability.data?.enabled === false ? "Research is paused for this workspace. Try again when it is available." : "Research availability has not been confirmed. Retry the availability check before starting.");
       return;
     }
     setFormError("");
@@ -154,73 +165,40 @@ export default function Execute() {
 
   function saveKey() {
     setStoredApiKey(apiKey.trim());
+    setKeySaved(true);
+    void qc.invalidateQueries({ queryKey: ["research-availability"] });
   }
 
   return (
-    <div className="workspace-page page-focused">
+    <div className="workspace-page research-workspace">
       <PageHeader
-        eyebrow="LeadHunter Pro"
-        title="Research"
-        subtitle="Choose your market. Discover companies and follow their research as it happens."
+        eyebrow="Prospecting"
+        title="Choose your next market"
+        subtitle="Set a focused search, follow the research, and keep each result organized."
       />
+      {!availability.data && !availability.isError && <p role="status" className="mt-4 text-sm text-slate-400">Checking research availability…</p>}
+      {availability.isError && <p role="alert" className="directory-alert mt-4">Research availability could not be checked: {availability.error instanceof Error ? availability.error.message : "Please try again."} <button type="button" onClick={() => void availability.refetch()} disabled={availability.isFetching} className="underline">Retry</button></p>}
       {availability.data?.enabled === false && (
         <p role="status" className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
           AI research is temporarily unavailable. Please wait a while and try again.
         </p>
       )}
-      <div className="mt-4 flex flex-wrap gap-2" role="tablist" aria-label="Research type">
+      <div className="research-mode-tabs mt-6 flex flex-wrap gap-2" role="tablist" aria-label="Research type">
         <button role="tab" aria-selected={researchMode === "market"} onClick={() => setResearchMode("market")} className={`min-h-11 rounded-lg px-4 text-sm font-semibold ${researchMode === "market" ? "bg-indigo-600 text-white" : "border border-white/10 text-slate-300"}`}>Find new leads</button>
         <button role="tab" aria-selected={researchMode === "file"} onClick={() => setResearchMode("file")} className={`min-h-11 rounded-lg px-4 text-sm font-semibold ${researchMode === "file" ? "bg-indigo-600 text-white" : "border border-white/10 text-slate-300"}`}>Research my file</button>
       </div>
-      {researchMode === "file" ? <ManualResearch aiEnabled={availability.data?.enabled !== false} /> : <>
-      <div className="screen-tip"><span><b>01</b> Choose a market</span><span><b>02</b> Set your target</span><span><b>03</b> Review qualified leads</span></div>
-
-      {/* API key (M12 baseline) */}
-      <details className="ui-panel rounded-xl border p-4">
-        <summary className="text-xs font-medium text-slate-400">Advanced connection settings</summary>
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-indigo-500/15 flex items-center justify-center shrink-0">
-            <KeyRound className="w-[17px] h-[17px] text-indigo-400" strokeWidth={1.75} />
-          </div>
-          <div className="flex-1">
-            <label className="block text-[13px] text-slate-300">
-              API key{" "}
-              <span className="text-slate-500">(only if your administrator requires one)</span>
-            </label>
-          </div>
-          <button
-            onClick={() => setShowKey((v) => !v)}
-            className="text-[12px] text-slate-500 hover:text-white"
-          >
-            {showKey ? "Hide" : "Show"}
-          </button>
-        </div>
-        <div className="mt-3 flex gap-2">
-          <input
-            type={showKey ? "text" : "password"}
-            value={apiKey}
-            onChange={(e) => setApiKey(e.target.value)}
-            onBlur={saveKey}
-            placeholder="Leave blank if no key is configured"
-            className="flex-1 bg-white/[0.04] border border-white/5 rounded-lg px-3.5 py-2.5 text-[13px] text-slate-300 placeholder:text-slate-500 outline-none focus:ring-2 focus:ring-indigo-500/40"
-          />
-          <button
-            onClick={saveKey}
-            className="rounded-lg border border-white/5 px-4 text-[13px] text-slate-300 hover:bg-white/[0.04]"
-          >
-            Save
-          </button>
-        </div>
-      </details>
+      {researchMode === "file" ? <ManualResearch aiEnabled={researchAvailable} /> : <>
 
       {/* Query form */}
-      <div className="mt-5 ui-panel rounded-xl border border-white/5 bg-white/[0.02] p-5">
+      <div className="research-layout mt-5">
+      <div className="research-form">
         <form onSubmit={onSubmit} className="space-y-4">
           <div className="border-b border-white/10 pb-4"><h2 className="text-base font-semibold text-white">Build your search</h2><p className="mt-1 text-xs text-slate-400">Be specific about trade and location for more relevant results.</p></div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="Trade (WHAT)">
+            <Field label="Contractor trade">
               <Select
                 value={tradeChoice}
+                ariaLabel="Contractor trade"
                 onChange={(v) => {
                   setTradeChoice(v);
                   if (v !== CUSTOM) setTrade(v);
@@ -243,9 +221,10 @@ export default function Execute() {
                 />
               )}
             </Field>
-            <Field label="Location (WHERE)">
+            <Field label="Target location">
               <Select
                 value={stateChoice}
+                ariaLabel="Target state"
                 onChange={(v) => {
                   setStateChoice(v);
                   setCityChoice("");
@@ -261,6 +240,7 @@ export default function Execute() {
                 <div className="mt-2">
                   <Select
                     value={cityChoice}
+                    ariaLabel="Target city"
                     onChange={setCityChoice}
                     placeholder={`Select a city in ${stateChoice}…`}
                     options={(CITIES_BY_STATE[stateChoice] ?? []).map((c) => ({
@@ -304,7 +284,7 @@ export default function Execute() {
           </Field>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-            <Field label="Search name (optional — tag this run)">
+            <Field label="Search name (optional)">
               <input
                 value={searchName}
                 onChange={(e) => setSearchName(e.target.value)}
@@ -329,10 +309,10 @@ export default function Execute() {
           </div>
 
           {formError && (
-            <p className="text-[13px] text-rose-300">{formError}</p>
+            <p role="alert" className="text-[13px] text-rose-300">{formError}</p>
           )}
           {create.isError && (
-            <p className="text-[13px] text-rose-300">
+            <p role="alert" className="text-[13px] text-rose-300">
               {(create.error as ApiError).status === 503
                 ? (create.error as ApiError).message
                 : `Failed to start job: ${(create.error as ApiError).message}`}
@@ -342,10 +322,10 @@ export default function Execute() {
           <div className="flex items-center gap-3 pt-1">
             <button
               type="submit"
-              disabled={create.isPending || !!jobId}
-              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-[13.5px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
+              disabled={create.isPending || !!jobId || !researchAvailable}
+              className="primary-action"
             >
-              {create.isPending ? <Spinner /> : <Rocket className="w-4 h-4" />} Execute Search
+              {create.isPending ? <Spinner /> : <Rocket className="w-4 h-4" />} Start research
             </button>
             {jobId && (
               <button
@@ -362,15 +342,69 @@ export default function Execute() {
           </div>
         </form>
       </div>
+      <aside className="research-context">
+        <section className="research-summary" aria-label="Current search preview">
+          <div className="research-preview-icon"><Rocket size={22} aria-hidden="true" /></div>
+          <h2>Your market brief</h2>
+          <p>Choose a focused market to build a useful prospect list.</p>
+          <dl>
+            <div><dt>Trade</dt><dd>{trade || "Choose a trade"}</dd></div>
+            <div><dt>Location</dt><dd>{location || "Choose a location"}</dd></div>
+            <div><dt>Target</dt><dd>{targetEmails} research targets</dd></div>
+            <div><dt>Save to</dt><dd>{saveFolder || "Companies inbox"}</dd></div>
+          </dl>
+          <div className="research-preview-note">Results are saved as research progresses. You can leave this screen and return to the same run.</div>
+        </section>
+      {/* API key (M12 baseline) */}
+      <details className="ui-panel rounded-xl border p-4">
+        <summary className="text-xs font-medium text-slate-400">Advanced connection settings</summary>
+        <div className="flex items-center gap-3">
+          <div className="w-9 h-9 rounded-lg bg-indigo-500/15 flex items-center justify-center shrink-0">
+            <KeyRound className="w-[17px] h-[17px] text-indigo-400" strokeWidth={1.75} />
+          </div>
+          <div className="flex-1">
+            <label className="block text-[13px] text-slate-300">
+              API key{" "}
+              <span className="text-slate-500">(only if your administrator requires one)</span>
+            </label>
+          </div>
+          <button
+            onClick={() => setShowKey((v) => !v)}
+            className="text-[12px] text-slate-500 hover:text-white"
+          >
+            {showKey ? "Hide" : "Show"}
+          </button>
+        </div>
+        <div className="mt-3 flex gap-2">
+          <input
+            type={showKey ? "text" : "password"}
+            aria-label="Workspace API key"
+            value={apiKey}
+            onChange={(e) => { setApiKey(e.target.value); setKeySaved(false); }}
+            onBlur={saveKey}
+            placeholder="Leave blank if no key is configured"
+            className="flex-1 bg-white/[0.04] border border-white/5 rounded-lg px-3.5 py-2.5 text-[13px] text-slate-300 placeholder:text-slate-500 outline-none focus:ring-2 focus:ring-indigo-500/40"
+          />
+          <button
+            onClick={saveKey}
+            className="rounded-lg border border-white/5 px-4 text-[13px] text-slate-300 hover:bg-white/[0.04]"
+          >
+            Save
+          </button>
+        </div>
+        {keySaved && <p role="status" className="mt-2 text-xs text-muted">Connection key saved in this browser.</p>}
+      </details>
+
+      </aside>
+      </div>
 
       {/* Backend restart / server blip: keep watching, this run is NOT lost. */}
       {job.isError && (
-        <div className="mt-5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3">
+        <div role="alert" className="mt-5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3">
           <p className="text-[13px] text-amber-300">
-            ⏳ Backend unreachable — reconnecting… your run{" "}
-            {job.data?.results?.length ? "keeps its results so far and " : ""}
-            resumes automatically once the server is back.
+            {job.error instanceof ApiError && job.error.status === 404 ? "This saved research run could not be found. Start a new search." : "The research run could not be loaded. Try connecting again."}
           </p>
+          {job.error instanceof ApiError && job.error.status === 404 ? <button type="button" className="secondary-action mt-3" onClick={() => { setJob(null); create.reset(); }}>Start new search</button> : <button type="button" className="secondary-action mt-3" onClick={() => void job.refetch()}>Try again</button>}
         </div>
       )}
 
@@ -387,9 +421,9 @@ export default function Execute() {
           resumePending={resume.isPending}
         />
       )}
-      {resume.isError && (
+      {(resume.isError || pause.isError || cancel.isError) && (
         <p role="alert" className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200">
-          {(resume.error as ApiError).message}
+          {((resume.error || pause.error || cancel.error) as ApiError).message}
         </p>
       )}
       </>}
@@ -422,6 +456,12 @@ function JobLiveView({
   const done = job.state === "completed" || job.state === "failed" || job.state === "cancelled";
   const newest = job.events[job.events.length - 1];
   const eta = estimateRemaining(job);
+  const controlsPending = cancelPending || pausePending || resumePending;
+  const leadFilters = new URLSearchParams();
+  if (job.query.folder) leadFilters.set("folder", job.query.folder);
+  if (job.query.search_name) leadFilters.set("tag", job.query.search_name);
+  const leadQuery = leadFilters.toString();
+  const leadsUrl = `/leads${leadQuery ? `?${leadQuery}` : ""}`;
 
   return (
     <div className="mt-6 ui-panel rounded-xl border border-white/5 bg-white/[0.02] p-5">
@@ -452,14 +492,14 @@ function JobLiveView({
             <>
               <button
                 onClick={onPause}
-                disabled={pausePending}
+                disabled={controlsPending}
                 className="rounded-lg border border-amber-500/40 px-3 py-1.5 text-[13px] text-amber-300 hover:bg-amber-500/10 disabled:opacity-50"
               >
                 {pausePending ? "Pausing…" : "⏸ Pause"}
               </button>
               <button
                 onClick={onCancel}
-                disabled={cancelPending}
+                disabled={controlsPending}
                 className="rounded-lg border border-rose-500/40 px-3 py-1.5 text-[13px] text-rose-300 hover:bg-rose-500/10 disabled:opacity-50"
               >
                 {cancelPending ? "Cancelling…" : "Cancel"}
@@ -470,14 +510,14 @@ function JobLiveView({
             <>
               <button
                 onClick={onResume}
-                disabled={resumePending}
+                disabled={controlsPending}
                 className="rounded-lg bg-indigo-600 px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
               >
                 {resumePending ? "Resuming…" : "▶ Resume"}
               </button>
               <button
                 onClick={onCancel}
-                disabled={cancelPending}
+                disabled={controlsPending}
                 className="rounded-lg border border-rose-500/40 px-3 py-1.5 text-[13px] text-rose-300 hover:bg-rose-500/10 disabled:opacity-50"
               >
                 {cancelPending ? "Cancelling…" : "Cancel"}
@@ -488,14 +528,14 @@ function JobLiveView({
             <>
               <button
                 onClick={onResume}
-                disabled={resumePending}
+                disabled={controlsPending}
                 className="rounded-lg bg-indigo-600 px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
               >
                 {resumePending ? "Continuing…" : "▶ Continue Search"}
               </button>
               {job.results.length > 0 && (
                 <button
-                  onClick={() => navigate("/leads")}
+                  onClick={() => navigate(leadsUrl)}
                   className="rounded-lg border border-white/10 px-3 py-1.5 text-[13px] text-slate-300 hover:bg-white/5"
                 >
                   View {job.results.length} lead{job.results.length === 1 ? "" : "s"} so far →
@@ -505,7 +545,7 @@ function JobLiveView({
           )}
           {done && job.state !== "failed" && job.results.length > 0 && (
             <button
-              onClick={() => navigate("/leads")}
+              onClick={() => navigate(leadsUrl)}
               className="rounded-lg bg-indigo-600 px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-indigo-500"
             >
               View leads →

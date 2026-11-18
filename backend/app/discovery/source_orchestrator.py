@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from typing import Any, Callable
 
 from app.discovery.sources.status import SourceStatus
 
@@ -104,6 +104,7 @@ class SourceOrchestrator:
         industry: str,
         location: str,
         limit: int,
+        record_priority: Callable[[dict[str, Any]], int] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Execute discovery across all registered sources.
 
@@ -189,6 +190,11 @@ class SourceOrchestrator:
 
         # Deduplicate by (domain, normalized_name) tuple
         deduped = self._deduplicate(all_companies)
+        # Rank the complete merged pool before limiting it. Otherwise a full
+        # early source can crowd out the requested trade from later sources.
+        # Default callers retain their existing source ordering.
+        if record_priority is not None:
+            deduped.sort(key=record_priority, reverse=True)
 
         # Determine overall data source status
         live_success = [

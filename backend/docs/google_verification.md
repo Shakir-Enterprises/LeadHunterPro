@@ -1,5 +1,7 @@
 # Google OAuth Verification — Phase E6 (public launch)
 
+> Historical Phase E6 planning reference. The statuses, prices, policy statements and scope examples below have not been reverified in the final production audit. Current code requests `gmail.send`, `gmail.readonly` and `gmail.modify`; the inbox can read message bodies and modify message state. Follow [the current Gmail setup](email_oauth_setup.md) and Google's current verification requirements. No claim below establishes the current project's approval, unlimited access or perpetual token validity. Any email delivery or mailbox change needs its own authorized verification scope.
+
 This is the operator's checklist for taking the Gmail OAuth app from
 **Testing** mode (what runs today) to a **verified production** app.
 The code side of E6 is already done: public Privacy Policy

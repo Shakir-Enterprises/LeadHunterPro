@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { AuthLayout, PasswordField } from "../components/AuthLayout";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
-import { Search, Mail, Phone, Layers } from "lucide-react";
+import { ArrowRight, Mail, Phone, Layers } from "lucide-react";
 import type { SignupCategory } from "../types";
+import { ApiError } from "../api/client";
+import { passwordPolicyError } from "../lib/authSecurity";
 
 const CATEGORY_OPTIONS: {
   value: SignupCategory;
@@ -13,19 +16,19 @@ const CATEGORY_OPTIONS: {
   {
     value: "emails",
     label: "Email leads",
-    hint: "Verified emails of construction companies",
+    hint: "Company research and email outreach",
     icon: Mail,
   },
   {
     value: "phones",
     label: "Phone leads",
-    hint: "Direct phone numbers from license boards",
+    hint: "Phone sheets and calling tools",
     icon: Phone,
   },
   {
     value: "both",
     label: "Both",
-    hint: "Emails + phone numbers in one account",
+    hint: "One workspace for email and phone",
     icon: Layers,
   },
 ];
@@ -41,168 +44,52 @@ export default function Signup() {
   const [category, setCategory] = useState<SignupCategory>("both");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const pending = useRef(false);
+  const active = useRef(true);
+  useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pending.current) return;
     setError("");
+    const problem = passwordPolicyError(password);
+    if (problem) { setError(problem); return; }
     if (password !== confirmPassword) {
       setError("Passwords do not match");
       return;
     }
+    pending.current = true;
     setLoading(true);
     try {
-      await signup(username, email, password, name.trim(), category);
-      navigate("/");
-    } catch (err: any) {
-      setError(err?.message || "Signup failed");
+      await signup(username.trim(), email.trim(), password, name.trim(), category);
+      if (active.current) { setPassword(""); setConfirmPassword(""); navigate("/", { replace: true }); }
+    } catch (failure) {
+      if (active.current) setError(failure instanceof ApiError && failure.status === 429
+        ? `Too many attempts. ${failure.retryAfter ? `Wait ${failure.retryAfter} seconds before trying again.` : "Please wait before trying again."}`
+        : failure instanceof ApiError && [400, 409, 422].includes(failure.status)
+          ? failure.message
+          : "Unable to create an account. Check your connection and try again.");
     } finally {
-      setLoading(false);
+      pending.current = false;
+      if (active.current) setLoading(false);
     }
   };
 
   return (
-    <div className="auth-page">
-      <div className="w-full max-w-sm">
-        {/* Logo */}
-        <div className="flex items-center justify-center gap-2.5 mb-8">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center relative">
-            <Search className="w-5 h-5 text-white" strokeWidth={2.5} />
-            <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-[#0B0E14]" />
-          </div>
-          <div className="text-xl font-semibold text-white">
-            LeadHunter <span className="text-indigo-400">Pro</span>
-          </div>
+    <AuthLayout title="Create your workspace" description="Set up your account and choose the prospecting tools you need.">
+      <form onSubmit={handleSubmit} className="account-form" aria-busy={loading}>
+        {error && <div id="signup-error" className="account-alert" role="alert">{error}</div>}
+        <div className="account-form-row">
+          <div className="account-field"><label htmlFor="signup-name">Full name</label><input id="signup-name" name="name" type="text" value={name} disabled={loading} maxLength={100} onChange={(event) => setName(event.target.value)} autoComplete="name" placeholder="Your name" required /></div>
+          <div className="account-field"><label htmlFor="signup-username">Username</label><input id="signup-username" name="username" type="text" value={username} disabled={loading} minLength={3} maxLength={30} onChange={(event) => setUsername(event.target.value)} autoComplete="username" placeholder="Choose a username" required autoFocus /></div>
         </div>
-
-        <form
-          onSubmit={handleSubmit}
-          className="ui-panel bg-[#0D1017] border border-white/5 rounded-xl p-6 space-y-4"
-        >
-          <h1 className="text-lg font-semibold text-white mb-2">Create account</h1>
-
-          {error && (
-            <div className="bg-red-500/10 border border-red-500/20 text-red-400 text-sm rounded-lg px-3 py-2">
-              {error}
-            </div>
-          )}
-
-          <div>
-            <label className="block text-[12px] text-slate-400 mb-1">Username</label>
-            <input
-              type="text"
-              aria-label="Username"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              required
-              autoFocus
-              className="w-full bg-white/[0.04] border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500/50"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[12px] text-slate-400 mb-1">Full name</label>
-            <input
-              type="text"
-              aria-label="Full name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Shown at the top of the app"
-              required
-              className="w-full bg-white/[0.04] border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500/50"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[12px] text-slate-400 mb-1">Email</label>
-            <input
-              type="email"
-              aria-label="Email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              className="w-full bg-white/[0.04] border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500/50"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[12px] text-slate-400 mb-1">Password</label>
-            <input
-              type="password"
-              aria-label="Password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              className="w-full bg-white/[0.04] border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500/50"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[12px] text-slate-400 mb-1">Confirm password</label>
-            <input
-              type="password"
-              aria-label="Confirm password"
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              required
-              className="w-full bg-white/[0.04] border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500/50"
-            />
-          </div>
-
-          {/* P3 — the vertical question: which leads does this account want?
-              Existing behavior (emails) stays available; the default is Both
-              so nobody is locked out of what the platform already offered. */}
-          <div>
-            <label className="block text-[12px] text-slate-400 mb-2">
-              Which leads do you want?
-            </label>
-            <div className="grid gap-2">
-              {CATEGORY_OPTIONS.map(({ value, label, hint, icon: Icon }) => (
-                <button
-                  key={value}
-                  type="button"
-                  onClick={() => setCategory(value)}
-                  className={`flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors ${
-                    category === value
-                      ? "border-indigo-500/60 bg-indigo-500/10"
-                      : "border-white/10 bg-white/[0.04] hover:border-white/20"
-                  }`}
-                >
-                  <Icon
-                    className={`w-4 h-4 shrink-0 ${
-                      category === value ? "text-indigo-400" : "text-slate-500"
-                    }`}
-                  />
-                  <span>
-                    <span
-                      className={`block text-[13px] font-medium ${
-                        category === value ? "text-white" : "text-slate-300"
-                      }`}
-                    >
-                      {label}
-                    </span>
-                    <span className="block text-[11.5px] text-slate-500">{hint}</span>
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-2.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white text-sm font-medium transition-colors disabled:opacity-50"
-          >
-            {loading ? "Creating account..." : "Create account"}
-          </button>
-
-          <div className="text-center text-[12px] text-slate-400 pt-1">
-            Already have an account?{" "}
-            <Link to="/login" className="hover:text-indigo-400 transition-colors">
-              Sign in
-            </Link>
-          </div>
-        </form>
-      </div>
-    </div>
+        <div className="account-field"><label htmlFor="signup-email">Email address</label><input id="signup-email" name="email" type="email" value={email} disabled={loading} maxLength={100} onChange={(event) => setEmail(event.target.value)} autoComplete="email" placeholder="you@company.com" required /></div>
+        <p id="signup-password-guidance" className="account-form-guidance">Use at least 12 characters. A longer, unique passphrase works well. Maximum 72 bytes.</p>
+        <div className="account-form-row"><PasswordField id="signup-password" label="Password" value={password} onChange={setPassword} autoComplete="new-password" disabled={loading} minLength={12} maxLength={100} describedBy={error ? "signup-error signup-password-guidance" : "signup-password-guidance"} /><PasswordField id="signup-confirm-password" label="Confirm password" value={confirmPassword} onChange={setConfirmPassword} autoComplete="new-password" disabled={loading} minLength={12} maxLength={100} describedBy={error ? "signup-error" : undefined} /></div>
+        <fieldset className="account-category" disabled={loading}><legend>Which leads will you work with?</legend><div className="account-category-options">{CATEGORY_OPTIONS.map(({ value, label, hint, icon: Icon }) => <label key={value} className="account-category-choice"><input type="radio" name="signup-category" value={value} checked={category === value} onChange={() => setCategory(value)} /><span><Icon size={18} aria-hidden="true" /><strong>{label}</strong><small>{hint}</small></span></label>)}</div></fieldset>
+        <button type="submit" disabled={loading} className="account-submit">{loading ? "Creating account…" : "Create account"}{!loading && <ArrowRight size={17} aria-hidden="true" />}</button>
+        <div className="account-form-links account-form-links-center"><span>Already have an account?</span><Link to="/login">Sign in</Link></div>
+      </form>
+    </AuthLayout>
   );
 }

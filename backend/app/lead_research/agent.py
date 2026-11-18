@@ -36,14 +36,14 @@ DEAD_DOMAIN_MARKER = "no MX record"
 
 
 def _default_domain_delivers_email(domain: str) -> bool:
-    """Default dead-domain gate — real MX check via :func:`domain_delivers_email`.
+    """Check the exact mailbox domain without website/TLD refinement.
 
     Lives at module level so the class references a stable callable
     (tests can still inject a stub through the constructor seam).
     """
-    from app.lead_research.company_research import domain_delivers_email
+    from app.email.domain_verifier import domain_has_mx_fast
 
-    return domain_delivers_email(domain)
+    return domain_has_mx_fast(domain)
 
 #: Industry keywords that flag a company as construction-related, triggering
 #: the deep-dive (growth/need) research stage.
@@ -224,6 +224,22 @@ class AILeadResearchAgent:
         self, email: str, domain: str, *, trade: str = "", location: str = "",
         source_url: str = "",
     ) -> LeadDossier:
+        """Retain contacts from every page already read in this research call."""
+        from app.lead_research.contact_capture import collect_pages
+        from app.lead_research.company_emails import company_emails
+        with collect_pages() as pages:
+            dossier = self._research(email, domain, trade=trade, location=location, source_url=source_url)
+            if pages:
+                observed = company_emails("".join(pages), dossier.refined_domain or dossier.domain, dossier.email)
+                contacts = {row["email"]: row for row in dossier.company.other_emails if isinstance(row, dict) and row.get("email")}
+                contacts.update({row["email"]: row for row in observed})
+                dossier.company.other_emails = sorted(contacts.values(), key=lambda row: row["email"])
+            return dossier
+
+    def _research(
+        self, email: str, domain: str, *, trade: str = "", location: str = "",
+        source_url: str = "",
+    ) -> LeadDossier:
         """Run the full pipeline for one email+domain.
 
         ``trade``/``location`` (optional) are the known construction context
@@ -267,6 +283,11 @@ class AILeadResearchAgent:
         # passed. Pure string, no network: catches both observed cases before
         # free-mail / MX / any research, saving the credit junk would spend.
         addr_domain = (email or "").rsplit("@", 1)[-1].strip().lower()
+        from app.email.email_cleaner import SMS_GATEWAY_DOMAINS
+        if addr_domain in SMS_GATEWAY_DOMAINS:
+            dossier.fit = "SMS gateway address — not a business email inbox"
+            dossier.recommendation = "skip"
+            return dossier
         if _is_placeholder_or_fake_domain(addr_domain):
             dossier.fit = (
                 f"Junk/placeholder address — {addr_domain} is not a real mailbox "
@@ -299,7 +320,7 @@ class AILeadResearchAgent:
         # cannot receive email, so the address is undeliverable — such leads
         # are skipped outright (never contact_now), and the expensive AI
         # company/person pipeline is never started for them (credit saver).
-        if not self._domain_delivers_email(domain):
+        if not self._domain_delivers_email(addr_domain):
             dossier.fit = f"Dead/expired domain — {DEAD_DOMAIN_MARKER} (undeliverable)"
             dossier.recommendation = "skip"
             logger.info("Triage: %s has dead/expired domain %s → skip", email, domain)
@@ -414,6 +435,10 @@ class AILeadResearchAgent:
                 # Stage 1c shortcut below.
                 is_our_client=company_result.get("is_our_client", ""),
                 client_reason=company_result.get("client_reason", ""),
+                other_emails=[dict(row) for row in (company_result.get("other_emails") or [])
+                              if isinstance(row, dict) and row.get("email")],
+                verified_site_domains=[value for value in (company_result.get("verified_site_domains") or [])
+                                       if isinstance(value, str)],
             )
             sources_checked.append("company_research")
         except Exception as exc:

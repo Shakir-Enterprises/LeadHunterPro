@@ -257,7 +257,7 @@ def test_trade_miss_is_deferred_and_one_error_does_not_stop_batch(stores):
     )
     stats = worker.run_trade_once()
     assert stats == {"considered": 3, "verified": 1, "unverified": 1,
-                     "errors": 1, "skipped_poison": 0}
+                     "errors": 1, "skipped_poison": 0, "retry_wait": 0, "transient_errors": 0}
     assert phone_store.unclaimed_count("roofing", "MN") == 1
     pending = phone_store.pending_trade_enrichment(10)
     assert [r["business_name"] for r in pending] == ["Unknown 0"]

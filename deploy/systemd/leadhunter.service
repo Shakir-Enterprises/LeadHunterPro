@@ -1,11 +1,11 @@
-# LeadHunter Pro — FastAPI backend systemd unit (Hostinger VPS / Ubuntu)
+# LeadHunter Pro â€” FastAPI backend systemd unit (Hostinger VPS / Ubuntu)
 #
 # Install:  sudo cp deploy/systemd/leadhunter.service /etc/systemd/system/
 #           sudo systemctl daemon-reload
 #           sudo systemctl enable --now leadhunter
 #
 # The pipeline is thread-based (a job = a worker thread; LEADS_CONCURRENCY=3
-# research threads inside), so ONE uvicorn worker is correct — do not raise
+# research threads inside), so ONE uvicorn worker is correct â€” do not raise
 # --workers. FastAPI's async main loop serves the frontend's polling requests
 # while the job worker threads run in the background.
 
@@ -20,12 +20,12 @@ Type=simple
 WorkingDirectory=/opt/leadhunter/backend
 EnvironmentFile=/opt/leadhunter/.env
 # Leash the daemon against runaway runs. The biggest-picture bound: a single
-# produced run is credit-bounded and thread-capped; 4 GiB catches leaks.
-MemoryMax=4G
+# produced run is credit-bounded and thread-capped; 3 GiB matches the verified production bound.
+MemoryMax=3G
 ExecStart=/opt/leadhunter/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 Restart=always
 RestartSec=3
-# Logs go to journald (never a jammed console — stdout is a pipe here), so
+# Logs go to journald (never a jammed console â€” stdout is a pipe here), so
 # journalctl -u leadhunter -f is the live tail. The QueueHandler file sink
 # (backend/output/backend.log) also writes regardless.
 StandardOutput=journal

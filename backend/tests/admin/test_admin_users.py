@@ -82,7 +82,7 @@ def test_admin_creates_lists_and_deletes_users(tmp_path, monkeypatch):
     admin_client, user_store, _, admin, _ = _setup(tmp_path, monkeypatch)
 
     r = admin_client.post("/api/v1/admin/users", json={
-        "username": "fieldguy", "email": "field@example.com", "password": "secret1",
+        "username": "fieldguy", "email": "field@example.com", "password": "Seaside storms after summer!",
     })
     assert r.status_code == 201, r.text
     created = r.json()
@@ -91,7 +91,7 @@ def test_admin_creates_lists_and_deletes_users(tmp_path, monkeypatch):
 
     # Duplicate username -> 409 (UserStore.create raises ValueError).
     r = admin_client.post("/api/v1/admin/users", json={
-        "username": "fieldguy", "email": "other@example.com", "password": "secret1",
+        "username": "fieldguy", "email": "other@example.com", "password": "Seaside storms after summer!",
     })
     assert r.status_code == 409
 
@@ -113,22 +113,22 @@ def test_admin_creates_lists_and_deletes_users(tmp_path, monkeypatch):
 def test_admin_resets_user_password(tmp_path, monkeypatch):
     admin_client, user_store, _, admin, _ = _setup(tmp_path, monkeypatch)
     created = admin_client.post("/api/v1/admin/users", json={
-        "username": "fieldguy", "email": "field@example.com", "password": "oldpass",
+        "username": "fieldguy", "email": "field@example.com", "password": "Rainy mountains at sunrise!",
     }).json()
 
     r = admin_client.post(
         f"/api/v1/admin/users/{created['id']}/password",
-        json={"new_password": "brandnew"},
+        json={"new_password": "Quiet forests after midnight!"},
     )
     assert r.status_code == 200
 
     # Old password no longer works; the new one does (same users.db store).
-    assert user_store.verify_password("fieldguy", "oldpass") is None
-    assert user_store.verify_password("fieldguy", "brandnew") is not None
+    assert user_store.verify_password("fieldguy", "Rainy mountains at sunrise!") is None
+    assert user_store.verify_password("fieldguy", "Quiet forests after midnight!") is not None
 
     # Unknown user -> 404.
     assert admin_client.post(
-        "/api/v1/admin/users/nope/password", json={"new_password": "x1234"}
+        "/api/v1/admin/users/nope/password", json={"new_password": "Quiet forests after midnight!"}
     ).status_code == 404
 
 
@@ -142,14 +142,14 @@ def test_activity_log_records_login_logout_signup_and_search(tmp_path, monkeypat
     # A user signs up through the public endpoint (records "signup")…
     anon = TestClient(app)
     r = anon.post("/api/v1/auth/signup", json={
-        "username": "fieldguy", "email": "field@example.com", "password": "secret1",
+        "username": "fieldguy", "email": "field@example.com", "password": "Seaside storms after summer!",
     })
     assert r.status_code == 201
     user_id = r.json()["user_id"]
 
     # …logs in and out (records "login" + "logout").
     assert anon.post("/api/v1/auth/login", json={
-        "username": "fieldguy", "password": "secret1",
+        "username": "fieldguy", "password": "Seaside storms after summer!",
     }).status_code == 200
     user_client = _client_for(user_store.get_by_id(user_id))
     assert user_client.post("/api/v1/auth/logout").status_code == 200
@@ -176,7 +176,7 @@ def test_activity_log_records_login_logout_signup_and_search(tmp_path, monkeypat
 
 
 def test_search_submission_records_activity(tmp_path, monkeypatch):
-    def fake(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None):
+    def fake(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None, prior_results=None):
         return {"working_leads": 0, "leads_found": 0, "shortfall": 0,
                 "shortfall_reason": "test"}
 
@@ -199,7 +199,7 @@ def test_search_submission_records_activity(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_search_cap_150_for_users_admin_allows_500(tmp_path, monkeypatch):
-    def fake(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None):
+    def fake(query, emit=None, cancel=None, store=None, paused=None, user_id="", email_classifier=None, prior_results=None):
         return {"working_leads": 0, "leads_found": 0, "shortfall": 0,
                 "shortfall_reason": "test"}
 

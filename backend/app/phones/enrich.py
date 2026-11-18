@@ -67,6 +67,14 @@ from app.engines.verification.identity_verifier import (
 _MAX_CONTACT_PAGES = 2
 
 
+class TradeResolutionTransient(RuntimeError):
+    """Evidence could not be checked; this is not an honest no-evidence miss."""
+
+    def __init__(self, reason: str, *, scope: str = "fetch") -> None:
+        super().__init__(reason)
+        self.scope = scope
+
+
 def _host(url: str) -> str:
     return (urlparse(url).netloc or "").lower().removeprefix("www.")
 
@@ -80,7 +88,7 @@ def _is_aggregator(url: str) -> bool:
     )
 
 
-def _default_search(query: str, num: int) -> list[str]:
+def _default_search(query: str, num: int, *, require_available: bool = False) -> list[str]:
     """Search the web via the provider registry (SearXNG primary, free).
 
     Runs its own event loop: the enrichment worker is a plain thread, and
@@ -96,9 +104,17 @@ def _default_search(query: str, num: int) -> list[str]:
 
     async def _run() -> list[str]:
         try:
+            enabled = registry.get_enabled()
+            if require_available and (not enabled or all(
+                    registry.is_down(provider.provider_name) for provider in enabled)):
+                raise TradeResolutionTransient("trade_search_unavailable", scope="provider")
             response = await SearchProviderManager(registry).search(
                 SearchQuery(keywords=query, num_results=num),
             )
+            if require_available and not response.results and (
+                    response.status == "error" or not registry.get_enabled() or all(
+                        registry.is_down(provider.provider_name) for provider in registry.get_enabled())):
+                raise TradeResolutionTransient("trade_search_unavailable", scope="provider")
             return [r.url for r in response.results]
         finally:
             # asyncio.run closes this loop after _run returns. Provider
@@ -112,6 +128,10 @@ def _default_search(query: str, num: int) -> list[str]:
                         logger.warning("phone search provider close failed", exc_info=True)
 
     return asyncio.run(_run())
+
+
+def _default_trade_search(query: str, num: int) -> list[str]:
+    return _default_search(query, num, require_available=True)
 
 
 def _pick_best_email(emails: list[str], website: str) -> str:
@@ -192,16 +212,29 @@ def resolve_trade(
         return empty
     identity = " ".join(words)
     query = f'"{business}" {lead.get("city", "")} {lead.get("state", "")}'
-    search = search_fn or _default_search
+    search = search_fn or _default_trade_search
     fetch = fetch_fn or _default_fetch
     parser = HTMLParser()
     from app.search_providers.contractor_classifier import ContractorClassifier
 
     classifier = ContractorClassifier()
-    candidates = [url for url in search(query.strip(), 6) if not _is_aggregator(url)]
+    try:
+        candidates = [url for url in search(query.strip(), 6) if not _is_aggregator(url)]
+    except OSError:
+        raise TradeResolutionTransient("trade_search_unavailable", scope="provider") from None
+    transport_unavailable = False
     for url in candidates[:3]:
-        result = fetch(url, timeout=12.0)
-        if not result.ok or not result.text:
+        try:
+            result = fetch(url, timeout=12.0)
+        except OSError:
+            transport_unavailable = True
+            continue
+        if not result.ok:
+            status = getattr(result, "http_status", None)
+            if status is None or status in (403, 408, 425, 429) or status >= 500:
+                transport_unavailable = True
+            continue
+        if not result.text:
             continue
         exact_url = getattr(result, "final_url", "") or url
         if _is_aggregator(exact_url):
@@ -226,6 +259,8 @@ def resolve_trade(
                 verdict.get("confidence", 0) >= 0.6):
             return {"trade": folded, "evidence_url": exact_url,
                     "evidence_kind": "company_website"}
+    if transport_unavailable:
+        raise TradeResolutionTransient("trade_evidence_fetch_unavailable")
     return empty
 
 

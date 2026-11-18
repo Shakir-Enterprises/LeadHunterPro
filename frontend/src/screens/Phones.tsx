@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Download,
@@ -8,6 +8,10 @@ import {
   StickyNote,
   Trash2,
   Voicemail,
+  ChevronDown,
+  BarChart3,
+  ShieldCheck,
+  X,
 } from "lucide-react";
 import { api } from "../api/client";
 import { CopyButton } from "../components/CopyButton";
@@ -16,6 +20,7 @@ import { Select } from "../components/Select";
 import { useAuth } from "../contexts/AuthContext";
 import { US_STATE_CODES, US_STATES } from "../data/locations";
 import { latestSheetOutcomes } from "../lib/phoneOutcomes";
+import "../styles/directory.css";
 import type {
   PhoneCallActivity,
   PhoneCallAction,
@@ -76,36 +81,45 @@ function NoteEditor({
   initial,
   onSave,
   onCancel,
+  busy,
 }: {
   initial: string;
   onSave: (note: string) => void;
   onCancel: () => void;
+  busy?: boolean;
 }) {
   const [text, setText] = useState(initial);
   return (
     <div className="flex items-center gap-2">
       <input
         autoFocus
+        aria-label="Call note"
+        disabled={busy}
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") onSave(text);
+          if (e.key === "Enter" && !busy) onSave(text);
           if (e.key === "Escape") onCancel();
         }}
         placeholder="Call note…"
         className="flex-1 min-w-[140px] bg-white/[0.04] border border-white/10 rounded-lg px-2.5 py-1.5 text-[12.5px] text-slate-200 focus:outline-none focus:border-indigo-500/50"
       />
       <button
+        type="button"
+        disabled={busy}
         onClick={() => onSave(text)}
         className="px-2 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white text-[12px] font-medium"
       >
-        Save
+        {busy ? "Saving…" : "Save"}
       </button>
       <button
+        type="button"
+        aria-label="Cancel note edit"
+        disabled={busy}
         onClick={onCancel}
         className="px-2 py-1.5 rounded-lg border border-white/10 text-slate-400 hover:text-white text-[12px]"
       >
-        ✕
+        <X size={15} aria-hidden="true" />
       </button>
     </div>
   );
@@ -150,6 +164,33 @@ export default function Phones() {
   const [activity, setActivity] = useState<PhoneCallActivity | null>(null);
   const [todayActivity, setTodayActivity] = useState<PhoneCallActivity | null>(null);
   const [activityDays, setActivityDays] = useState<string[]>([]);
+  const [loadErrors, setLoadErrors] = useState({ sheet: "", saved: "", stats: "", activity: "" });
+  const [loaded, setLoaded] = useState({ sheet: false, saved: false, stats: false, activity: false });
+  const [noteSaving, setNoteSaving] = useState(false);
+  const [pendingRows, setPendingRows] = useState<Set<string>>(() => new Set());
+  const pendingRowRequests = useRef(new Set<string>());
+  const searchPending = useRef(false);
+  const statsRequest = useRef(0);
+  const sheetRequest = useRef(0);
+  const savedRequest = useRef(0);
+  const activityRequest = useRef(0);
+  const targetRef = useRef(target);
+  const selectedDayRef = useRef(selectedDay);
+  targetRef.current = target;
+  selectedDayRef.current = selectedDay;
+
+  function beginRowAction(key: string): boolean {
+    if (pendingRowRequests.current.has(key)) return false;
+    pendingRowRequests.current.add(key);
+    setPendingRows(new Set(pendingRowRequests.current));
+    setError("");
+    return true;
+  }
+
+  function endRowAction(key: string) {
+    pendingRowRequests.current.delete(key);
+    setPendingRows(new Set(pendingRowRequests.current));
+  }
 
   const stateCode = US_STATE_CODES[stateName] || "";
   //: Fresh numbers per state — "is location mein kitna naya data hai". A state
@@ -160,42 +201,54 @@ export default function Phones() {
   const remaining = stats?.daily_remaining;
 
   const refreshStats = useCallback(() => {
-    api
-      .phoneStats(target)
-      .then(setStats)
-      .catch(() => undefined); // the search below surfaces real errors
+    const request = ++statsRequest.current;
+    const requestedTarget = targetRef.current;
+    const isCurrent = () => request === statsRequest.current && requestedTarget === targetRef.current;
+    if (!Number.isInteger(requestedTarget) || requestedTarget < 1 || requestedTarget > 5000) return Promise.resolve();
+    return api
+      .phoneStats(requestedTarget)
+      .then(data => { if (!isCurrent()) return; setStats(data); setLoadErrors(current => ({ ...current, stats: "" })); })
+      .catch(error => { if (isCurrent()) setLoadErrors(current => ({ ...current, stats: error instanceof Error ? error.message : "Could not load phone availability." })); })
+      .finally(() => { if (isCurrent()) setLoaded(current => ({ ...current, stats: true })); });
   }, [target]);
 
   useEffect(() => {
-    if (stats && stateName && !eligibleStates.includes(stateCode)) {
+    if (!isAdmin && stats && stateName && !eligibleStates.includes(stateCode)) {
       setStateName("");
     }
-  }, [stats, stateName, stateCode, eligibleStates]);
+  }, [isAdmin, stats, stateName, stateCode, eligibleStates]);
 
   const refreshMine = useCallback(() => {
-    api
+    const request = ++sheetRequest.current;
+    return api
       .phoneLeads({ limit: SHEET_LIMIT })
-      .then(setMine)
-      .catch(() => undefined); // the search below surfaces real errors
+      .then(data => { if (request !== sheetRequest.current) return; setMine(data); setLoadErrors(current => ({ ...current, sheet: "" })); })
+      .catch(error => { if (request === sheetRequest.current) setLoadErrors(current => ({ ...current, sheet: error instanceof Error ? error.message : "Could not load your call sheet." })); })
+      .finally(() => { if (request === sheetRequest.current) setLoaded(current => ({ ...current, sheet: true })); });
   }, []);
 
   const refreshSaved = useCallback(() => {
-    api
+    const request = ++savedRequest.current;
+    return api
       .phoneSaved()
-      .then(setSaved)
-      .catch(() => undefined);
+      .then(data => { if (request !== savedRequest.current) return; setSaved(data); setLoadErrors(current => ({ ...current, saved: "" })); })
+      .catch(error => { if (request === savedRequest.current) setLoadErrors(current => ({ ...current, saved: error instanceof Error ? error.message : "Could not load saved leads and contacts." })); })
+      .finally(() => { if (request === savedRequest.current) setLoaded(current => ({ ...current, saved: true })); });
   }, []);
 
   const refreshActivity = useCallback(() => {
+    const request = ++activityRequest.current;
+    const requestedDay = selectedDayRef.current;
+    const isCurrent = () => request === activityRequest.current && requestedDay === selectedDayRef.current;
     const today = new Date().toISOString().slice(0, 10);
-    api.phoneActivity(selectedDay).then((data) => {
-      setActivity(data);
-      if (selectedDay === today) setTodayActivity(data);
-    }).catch(() => undefined);
-    if (selectedDay !== today) {
-      api.phoneActivity().then(setTodayActivity).catch(() => undefined);
-    }
-    api.phoneActivityDays().then(setActivityDays).catch(() => undefined);
+    return Promise.all([api.phoneActivity(requestedDay), requestedDay !== today ? api.phoneActivity() : Promise.resolve(null), api.phoneActivityDays()])
+      .then(([data, currentDay, days]) => {
+        if (!isCurrent()) return;
+        setActivity(data); setTodayActivity(currentDay ?? data); setActivityDays(days);
+        setLoadErrors(current => ({ ...current, activity: "" }));
+      })
+      .catch(error => { if (isCurrent()) setLoadErrors(current => ({ ...current, activity: error instanceof Error ? error.message : "Could not load calling activity." })); })
+      .finally(() => { if (isCurrent()) setLoaded(current => ({ ...current, activity: true })); });
   }, [selectedDay]);
 
   useEffect(() => {
@@ -203,6 +256,7 @@ export default function Phones() {
     refreshSaved();
     refreshStats();
     refreshActivity();
+    return () => { activityRequest.current++; statsRequest.current++; sheetRequest.current++; savedRequest.current++; };
   }, [refreshMine, refreshSaved, refreshStats, refreshActivity]);
 
   // The background enricher stamps emails on claimed leads continuously —
@@ -219,24 +273,32 @@ export default function Phones() {
 
   const runSearch = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (searchPending.current) return;
     if (!stateName) {
       setError("Pick a state first.");
+      return;
+    }
+    const maxTarget = isAdmin ? 5000 : Math.min(1000, remaining ?? 600);
+    if (!Number.isInteger(target) || target < 1 || target > maxTarget) {
+      setError(maxTarget < 1 ? "Today's phone allowance has been used. Try again after the UTC reset." : `Choose a whole-number quantity between 1 and ${maxTarget}.`);
       return;
     }
     setError("");
     setFlash("");
     setLoading(true);
+    searchPending.current = true;
     try {
       const res = await api.phoneSearch({ state: stateCode, target });
       setResult(res);
       setTab("sheet");
-      refreshMine();
+      await refreshMine();
       // The search just consumed numbers — the Location counts are stale now.
-      refreshStats();
+      await refreshStats();
     } catch (err: any) {
       setError(err?.message || "Phone search failed");
     } finally {
       setLoading(false);
+      searchPending.current = false;
     }
   };
 
@@ -249,6 +311,8 @@ export default function Phones() {
   };
 
   const markLead = async (id: number) => {
+    const key = `lead:${id}`;
+    if (!beginRowAction(key)) return;
     try {
       await api.phoneMarkLead(id);
       say("✓ Lead saved — this number is yours and never served to anyone else.");
@@ -256,13 +320,14 @@ export default function Phones() {
     } catch (err: any) {
       setError(err?.message || "Could not mark the lead");
     } finally {
-      refreshMine();
-      refreshSaved();
-      refreshActivity();
+      await Promise.all([refreshMine(), refreshSaved(), refreshActivity()]);
+      endRowAction(key);
     }
   };
 
   const markVoicemail = async (id: number) => {
+    const key = `lead:${id}`;
+    if (!beginRowAction(key)) return;
     try {
       const r = await api.phoneMarkVoicemail(id);
       say(
@@ -273,12 +338,14 @@ export default function Phones() {
     } catch (err: any) {
       setError(err?.message || "Could not record the voicemail");
     } finally {
-      refreshMine();
-      refreshActivity();
+      await Promise.all([refreshMine(), refreshActivity()]);
+      endRowAction(key);
     }
   };
 
   const storeContact = async (id: number) => {
+    const key = `lead:${id}`;
+    if (!beginRowAction(key)) return;
     try {
       await api.phoneStoreContact(id);
       say("💾 Contact stored in your account.");
@@ -286,38 +353,54 @@ export default function Phones() {
     } catch (err: any) {
       setError(err?.message || "Could not store the contact");
     } finally {
-      refreshMine();
-      refreshSaved();
+      await Promise.all([refreshMine(), refreshSaved()]);
+      endRowAction(key);
     }
   };
 
   const saveLeadNote = async (leadId: number, note: string) => {
-    setNoteLeadId(null);
+    const key = `lead:${leadId}`;
+    if (noteSaving || !beginRowAction(key)) return;
+    setNoteSaving(true); setError("");
     try {
       await api.phoneNoteLead(leadId, note);
+      setNoteLeadId(null);
       say("📝 Note saved (stored as a contact).");
-      refreshSaved();
+      await refreshSaved();
     } catch (err: any) {
       setError(err?.message || "Could not save the note");
+    } finally {
+      setNoteSaving(false);
+      endRowAction(key);
     }
   };
 
   const saveSavedNote = async (savedId: number, note: string) => {
-    setNoteSavedId(null);
+    const key = `saved:${savedId}`;
+    if (noteSaving || !beginRowAction(key)) return;
+    setNoteSaving(true); setError("");
     try {
       await api.phoneSetSavedNote(savedId, note);
-      refreshSaved();
+      setNoteSavedId(null);
+      await refreshSaved();
     } catch (err: any) {
       setError(err?.message || "Could not save the note");
+    } finally {
+      setNoteSaving(false);
+      endRowAction(key);
     }
   };
 
   const deleteSaved = async (savedId: number) => {
+    const key = `saved:${savedId}`;
+    if (!beginRowAction(key)) return;
     try {
       await api.phoneDeleteSaved(savedId);
-      refreshSaved();
+      await refreshSaved();
     } catch (err: any) {
       setError(err?.message || "Could not delete");
+    } finally {
+      endRowAction(key);
     }
   };
 
@@ -325,17 +408,22 @@ export default function Phones() {
     id: number,
     action: Exclude<PhoneCallAction, "lead" | "voicemail">,
   ) => {
+    const key = `lead:${id}`;
+    const isOutcome = action !== "dialed" && action !== "copied";
+    if (isOutcome && !beginRowAction(key)) return;
     try {
       await api.phoneRecordEvent(id, action);
-      refreshActivity();
+      await refreshActivity();
       if (action === "wrong_number" || action === "no_longer_in_service" || action === "not_exist") {
-        refreshMine();
+        await refreshMine();
         say(`${CALL_RESULT_LABELS[action]} archived. It is off your sheet; admin can recover it.`);
       } else if (action !== "dialed" && action !== "copied") {
         say("Call outcome saved to your daily history.");
       }
     } catch (err: any) {
       setError(err?.message || "Could not save the call event");
+    } finally {
+      if (isOutcome) endRowAction(key);
     }
   };
 
@@ -407,12 +495,11 @@ export default function Phones() {
   const chartMax = Math.max(1, ...callMetrics.map(([, count]) => count));
 
   return (
-    <div className="workspace-page space-y-6">
-      <PageHeader
-        eyebrow="Phones"
-        title="Call Sheet"
-        subtitle="Call contractors across your state — every number on your sheet is exclusively yours. Mark what happens on each call."
-      />
+    <div className="workspace-page phone-workspace">
+      <div className="dashboard-hero"><PageHeader title="Call desk" subtitle="A place for your next conversation. Claim contractors, work your sheet and keep the outcome." /><div className="phone-header-actions"><span className="text-xs text-muted flex items-center gap-1.5"><ShieldCheck size={15} aria-hidden="true" />Exclusively assigned to you</span><button type="button" className="secondary-action" onClick={downloadCsv} disabled={mine.length === 0}><Download size={14} aria-hidden="true" />Export call sheet</button></div></div>
+      {Object.entries(loadErrors).filter(([, message]) => message).map(([scope, message]) => <div key={scope} role="alert" className="directory-alert"><strong>{scope === "sheet" ? "Call sheet" : scope === "saved" ? "Saved leads and contacts" : scope === "stats" ? "Phone availability" : "Calling activity"} could not refresh.</strong> {message} <button type="button" className="underline" onClick={scope === "sheet" ? refreshMine : scope === "saved" ? refreshSaved : scope === "stats" ? refreshStats : refreshActivity}>Retry</button></div>)}
+      {!loaded.sheet && <p role="status" className="directory-help">Loading your call sheet…</p>}
+
       {isChromeOS && chromeOSDial && <div role="status" className="rounded-lg border border-indigo-400/20 bg-indigo-500/10 px-4 py-3 text-xs text-slate-200">
         {chromeOSDial.copied ? "Number copied: " : "Copy this number: "}<strong className="select-all text-white">{chromeOSDial.phone}</strong>. Zoom Web App opens in a new tab. Select Phone and paste the number into its dial pad; you can also open your installed Zoom app and paste there.
         <button type="button" onClick={() => setChromeOSDial(null)} className="ml-3 text-slate-300 underline">Dismiss</button>
@@ -422,42 +509,19 @@ export default function Phones() {
         {remaining !== null && remaining !== undefined && target > remaining &&
           <span className="ml-2 text-amber-300">Reduce the request to {remaining} or less.</span>}
       </p>}
-      <section className="ui-panel rounded-xl border border-white/5 bg-[#0D1017] p-5" aria-label="Daily calling progress">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div><h2 className="text-base font-semibold text-white">Daily calling progress</h2>
-            <p className="text-xs text-slate-500">A number counts once per user each UTC day, whether copied or tapped to call. Repeat actions stay in call history.</p></div>
-          <select aria-label="Progress date" value={selectedDay} onChange={(e) => setSelectedDay(e.target.value)}
-            className="rounded-lg border border-white/10 bg-[#151923] px-3 py-2 text-sm text-white">
-            {[...new Set([selectedDay, new Date().toISOString().slice(0, 10), ...activityDays])].sort().reverse().map((day) =>
-              <option key={day} value={day}>{day}</option>)}
-          </select>
-        </div>
-        <p className="mb-3 text-[12px] text-slate-400" role="status">
-          {activity?.unique_attempted ?? 0} unique numbers · {activity?.copied ?? 0} copies · {activity?.zoom_clicks ?? 0} call clicks
-        </p>
-        <div className="grid gap-2">
-          {callMetrics.map(([label, count, color]) => <div key={label} className="grid grid-cols-[110px_1fr_50px] items-center gap-3 text-xs">
-            <span className="text-slate-400">{label}</span>
-            <div className="h-2 rounded-full bg-white/[0.06]"><div className={`h-2 rounded-full ${color}`} style={{ width: `${Math.max(0, count / chartMax * 100)}%` }} /></div>
-            <span className="text-right font-medium text-white">{count}</span>
-          </div>)}
-        </div>
-        {((activity?.outcomes.hr ?? 0) + (activity?.outcomes.no_longer_in_service ?? 0) + (activity?.outcomes.not_exist ?? 0)) > 0 && (
-          <p className="mt-3 border-t border-white/10 pt-3 text-xs text-slate-400">
-            Other results: HR {activity?.outcomes.hr ?? 0} · No longer in service {activity?.outcomes.no_longer_in_service ?? 0} · Not exist {activity?.outcomes.not_exist ?? 0}
-          </p>
-        )}
-      </section>
 
-      {/* Search form — trade-less by design (P7.5): state + quantity */}
+
+      <div className="call-desk-setup">
+      {/* Claim a state-specific sheet, preserving the existing quota rules. */}
       <form
         onSubmit={runSearch}
-        className="ui-panel bg-[#0D1017] border border-white/5 rounded-xl p-5 space-y-4"
+        className="phone-request space-y-4"
       >
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="mb-4 flex items-center gap-2"><Search size={17} className="text-accent" aria-hidden="true" /><div><h2 className="text-[15px] font-semibold text-ink">Add contractors to your desk</h2><p className="text-[12px] text-muted mt-1">Choose a state and the number of contractors to add.</p></div></div>
+        <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_180px]">
           <div>
             <label className="block text-[12px] text-slate-400 mb-1.5">
-              Location — fresh numbers
+              State
             </label>
             <Select
               value={stateName}
@@ -478,17 +542,19 @@ export default function Phones() {
               placeholder="Select state…"
               ariaLabel="State"
             />
-            <p className="mt-1.5 text-[11px] text-slate-500">
+            <p className="mt-1.5 text-[12px] text-slate-500">
               {isAdmin
                 ? (!stateName ? `${stats?.servable_total ?? 0} fresh numbers across stocked states.` : `${stateName}: ${freshForPick} fresh numbers.`)
                 : `Only states with at least ${target} available numbers are shown. Stock counts are admin-only.`}
             </p>
           </div>
           <div>
-            <label className="block text-[12px] text-slate-400 mb-1.5">
-              How many numbers
+            <label htmlFor="phone-quantity" className="block text-[12px] text-slate-400 mb-1.5">
+              Number of contractors
             </label>
             <input
+              id="phone-quantity"
+              name="phone-quantity"
               type="number"
               min={1}
               max={isAdmin ? 5000 : Math.min(1000, remaining ?? 600)}
@@ -500,7 +566,7 @@ export default function Phones() {
         </div>
 
         {error && (
-          <div className="bg-red-500/10 border border-red-500/20 text-red-400 text-[13px] rounded-lg px-3 py-2">
+          <div role="alert" className="bg-red-500/10 border border-red-500/20 text-red-400 text-[13px] rounded-lg px-3 py-2">
             {error}
           </div>
         )}
@@ -514,12 +580,17 @@ export default function Phones() {
             <Search className="w-4 h-4" />
             {loading ? "Serving numbers…" : "Get numbers"}
           </button>
-          <span className="text-[11.5px] text-slate-500">
-            Serves instantly from the shared pool — mixed trades, each row
-            labelled. No trade picking needed.
+          <span className="text-[12px] text-slate-500">
+            Available contractors are added to your sheet with their trade and source.
           </span>
         </div>
       </form>
+      <aside className="call-desk-status" aria-label="Call desk overview">
+        <div className="call-desk-status-title"><PhoneCall size={20} aria-hidden="true" /><div><h2>Your working sheet</h2><p>Each outcome stays with the contractor.</p></div></div>
+      <div className="phone-summary"><button type="button" onClick={() => setTab("sheet")}><PhoneCall size={15} aria-hidden="true" /><strong>{mine.length}</strong>On your sheet</button><button type="button" onClick={() => setTab("leads")}><Check size={15} aria-hidden="true" /><strong>{myLeads.length}</strong>Saved leads</button><button type="button" onClick={() => setTab("contacts")}><Save size={15} aria-hidden="true" /><strong>{myContacts.length}</strong>Saved contacts</button><button type="button" onClick={() => setTab("history")}><BarChart3 size={15} aria-hidden="true" /><strong>{todayActivity?.unique_attempted ?? 0}</strong>Numbers worked today</button></div>
+        <div className="call-desk-next"><span>Last number worked</span><strong>{lastTouch?.business_name || lastTouch?.phone || "Your next conversation starts here"}</strong><p>{lastTouch ? "Use Call History to review the conversation and its recorded outcome." : "Pick a contractor below, make the call, then record what happened."}</p></div>
+      </aside>
+      </div>
 
       {/* Honest serve telemetry + transient action feedback */}
       {result && (
@@ -541,15 +612,48 @@ export default function Phones() {
         </div>
       )}
       {flash && (
-        <div className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-[13px] rounded-lg px-3 py-2">
+        <div role="status" className="bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-[13px] rounded-lg px-3 py-2">
           {flash}
         </div>
       )}
 
+      <details className="ui-panel phone-progress"><summary className="flex items-center gap-2 px-5 py-4 text-[12px] font-semibold text-ink"><BarChart3 size={15} aria-hidden="true" />Daily calling activity<span className="ml-auto text-muted text-[12px] font-normal">View progress and outcomes</span><ChevronDown size={14} aria-hidden="true" /></summary>      <section className="border-t border-line p-5" aria-label="Daily calling progress">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div><h2 className="text-base font-semibold text-white">Daily calling progress</h2>
+            <p className="text-xs text-slate-500">A number counts once per user each UTC day, whether copied or tapped to call. Repeat actions stay in call history.</p></div>
+          <select aria-label="Progress date" value={selectedDay} onChange={(e) => {
+            activityRequest.current++;
+            setActivity(null);
+            setLoaded(current => ({ ...current, activity: false }));
+            setLoadErrors(current => ({ ...current, activity: "" }));
+            setSelectedDay(e.target.value);
+          }}
+            className="rounded-lg border border-white/10 bg-[#151923] px-3 py-2 text-sm text-white">
+            {[...new Set([selectedDay, new Date().toISOString().slice(0, 10), ...activityDays])].sort().reverse().map((day) =>
+              <option key={day} value={day}>{day}</option>)}
+          </select>
+        </div>
+        <p className="mb-3 text-[12px] text-slate-400" role="status">
+          {!loaded.activity ? "Loading calling progress…" : activity ? `${activity.unique_attempted} unique numbers · ${activity.copied} copies · ${activity.zoom_clicks} call clicks` : "Calling progress could not be loaded. Use Retry above."}
+        </p>
+        {activity && <div className="grid gap-2">
+          {callMetrics.map(([label, count, color]) => <div key={label} className="grid grid-cols-[110px_1fr_50px] items-center gap-3 text-xs">
+            <span className="text-slate-400">{label}</span>
+            <div className="h-2 rounded-full bg-white/[0.06]"><div className={`h-2 rounded-full ${color}`} style={{ width: `${Math.max(0, count / chartMax * 100)}%` }} /></div>
+            <span className="text-right font-medium text-white">{count}</span>
+          </div>)}
+        </div>}
+        {((activity?.outcomes.hr ?? 0) + (activity?.outcomes.no_longer_in_service ?? 0) + (activity?.outcomes.not_exist ?? 0)) > 0 && (
+          <p className="mt-3 border-t border-white/10 pt-3 text-xs text-slate-400">
+            Other results: HR {activity?.outcomes.hr ?? 0} · No longer in service {activity?.outcomes.no_longer_in_service ?? 0} · Not exist {activity?.outcomes.not_exist ?? 0}
+          </p>
+        )}
+      </section></details>
+
       {/* Tabs: Call Sheet / My Leads / My Contacts */}
-      <div className="ui-panel bg-[#0D1017] border border-white/5 rounded-xl overflow-hidden">
-        <div className="flex items-center justify-between px-4 py-2 border-b border-white/5">
-          <div className="flex gap-1">
+      <div className="phone-results overflow-hidden">
+        <div className="phone-results-toolbar flex flex-wrap items-center justify-between px-5 border-b border-line">
+          <div className="phone-tabs !mt-0 !border-b-0" aria-label="Phone workspace views">
             {(
               [
                 ["sheet", "Call Sheet", mine.length],
@@ -560,6 +664,8 @@ export default function Phones() {
             ).map(([key, label, count]) => (
               <button
                 key={key}
+                type="button"
+                aria-selected={tab === key}
                 onClick={() => setTab(key)}
                 className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[13px] font-medium transition-colors ${
                   tab === key
@@ -586,7 +692,7 @@ export default function Phones() {
         {/* A capped sheet says so out loud — the silent 200-row cut once hid
             49 claimed Texas numbers from the screen they were dialed from. */}
         {tab === "sheet" && mine.length >= SHEET_LIMIT && (
-          <div className="px-4 py-2 text-[11.5px] text-amber-300/90 bg-amber-500/[0.06] border-b border-amber-500/10">
+          <div className="px-4 py-2 text-[12px] text-amber-300/90 bg-amber-500/[0.06] border-b border-amber-500/10">
             Showing the first {SHEET_LIMIT} numbers — your sheet holds more.
             Filter by state to work through the rest.
           </div>
@@ -594,14 +700,14 @@ export default function Phones() {
 
         {/* -- Call Sheet tab ------------------------------------------------- */}
         {tab === "sheet" && (
-          mine.length === 0 ? (
+          !loaded.sheet ? <p role="status" className="directory-help p-5">Loading your call sheet…</p> : loadErrors.sheet && mine.length === 0 ? null : mine.length === 0 ? (
             <div className="px-4 py-10 text-center text-[13px] text-slate-500">
               {result
                 ? "No numbers could be served for this search."
                 : "Pick a state and get numbers — your claimed sheet appears here."}
             </div>
-          ) : (            <div className="overflow-x-auto">
-              <table className="w-full text-[12.5px]">
+          ) : (            <div className="phone-table-scroll overflow-x-auto" role="region" tabIndex={0} aria-label="Call sheet, scroll for all columns">
+              <table className="phone-table call-sheet-table w-full text-[12.5px]">
                 <thead>
                   <tr className="text-slate-500 text-left border-b border-white/5">
                     <th className="px-4 py-2.5 font-medium">Name</th>
@@ -622,7 +728,7 @@ export default function Phones() {
                       <td className="px-4 py-2.5 text-slate-200">{l.business_name || "—"}</td>
                       <td className="px-4 py-2.5 text-slate-400 capitalize">{l.trade || "—"}</td>
                       <td className="px-4 py-2.5">
-                        <span className="inline-flex items-center gap-1.5">
+                        <span className="phone-number inline-flex items-center gap-1.5">
                           <a
                             href={dialHref(l.phone)}
                             title={isChromeOS ? "Copy number and open Zoom Phone in browser" : "Call in Zoom Phone (requires Zoom Phone on this device)"}
@@ -634,7 +740,7 @@ export default function Phones() {
                             {prettyPhone(l.phone)} <PhoneCall className="h-3.5 w-3.5" aria-hidden="true" /><span className="sr-only">Call in Zoom Phone</span>
                           </a>
                           <CopyButton value={l.phone} label="phone" onCopied={() => { void recordEvent(l.id, "copied"); }} />
-                          {lastTouch?.lead_id === l.id && <span className="text-[10px] text-indigo-300">Last {lastTouch.action}</span>}
+                          {lastTouch?.lead_id === l.id && <span className="text-[12px] text-indigo-300">Last {lastTouch.action}</span>}
                         </span>
                       </td>
                       <td className="px-4 py-2.5">
@@ -645,7 +751,7 @@ export default function Phones() {
                           const live = mineById.get(l.id) ?? l;
                           if (live.email) {
                             return (
-                              <span className="inline-flex items-center gap-1.5">
+                              <span className="phone-number inline-flex items-center gap-1.5">
                                 <a
                                   href={`mailto:${live.email}`}
                                   className="text-indigo-300 hover:text-indigo-200"
@@ -684,23 +790,24 @@ export default function Phones() {
                       <td className="px-4 py-2.5">
                         {noteLeadId === l.id ? (
                           <NoteEditor
+                            busy={noteSaving || pendingRows.has(`lead:${l.id}`)}
                             initial=""
                             onSave={(note) => saveLeadNote(l.id, note)}
                             onCancel={() => setNoteLeadId(null)}
                           />
                         ) : (
-                          <div className="flex flex-wrap items-center gap-1.5">
+                          <fieldset disabled={pendingRows.has(`lead:${l.id}`)} aria-busy={pendingRows.has(`lead:${l.id}`)} className="m-0 min-w-0 border-0 p-0 flex flex-wrap items-center gap-1.5 disabled:opacity-60">
                             <button
                               title="Lead — person said a project is coming"
                               onClick={() => markLead(l.id)}
-                              className="flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 text-[11.5px] font-medium"
+                              className="flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 text-[12px] font-medium"
                             >
                               <Check className="w-3 h-3" /> Lead
                             </button>
                             <button
                               title="Voicemail — park the number (recirculates after the cooldown)"
                               onClick={() => markVoicemail(l.id)}
-                              className="flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 text-[11.5px] font-medium"
+                              className="flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 text-[12px] font-medium"
                             >
                               <Voicemail className="w-3 h-3" />
                               {l.voicemail_count > 0 ? `${l.voicemail_count}/4` : ""}
@@ -708,14 +815,14 @@ export default function Phones() {
                             <button
                               title="Store as a contact in your account"
                               onClick={() => storeContact(l.id)}
-                              className="flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25 text-[11.5px] font-medium"
+                              className="flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25 text-[12px] font-medium"
                             >
                               <Save className="w-3 h-3" /> Store
                             </button>
                             <button
                               title="Add a call note"
                               onClick={() => setNoteLeadId(l.id)}
-                              className="flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.06] text-slate-300 hover:bg-white/[0.12] text-[11.5px] font-medium"
+                              className="flex items-center gap-1 px-2 py-1 rounded-md bg-white/[0.06] text-slate-300 hover:bg-white/[0.12] text-[12px] font-medium"
                             >
                               <StickyNote className="w-3 h-3" /> Note
                             </button>
@@ -737,7 +844,8 @@ export default function Phones() {
                               <option value="no_longer_in_service">No longer in service · archive</option>
                               <option value="not_exist">Not exist · archive</option>
                             </select>
-                          </div>
+                            {pendingRows.has(`lead:${l.id}`) && <span role="status" className="text-xs text-slate-400">Saving…</span>}
+                          </fieldset>
                         )}
                       </td>
                     </tr>
@@ -750,7 +858,7 @@ export default function Phones() {
 
         {/* -- My Leads / My Contacts tabs ------------------------------------ */}
         {tab === "history" && <div className="p-4 space-y-2">
-          {(activity?.events ?? []).length === 0 && <p className="text-sm text-slate-500">No recorded call activity on this date.</p>}
+          {loaded.activity && !loadErrors.activity && (activity?.events ?? []).length === 0 && <p className="text-sm text-slate-500">No recorded call activity on this date.</p>}
           {(activity?.events ?? []).map((event) => <div key={event.id} className="flex flex-wrap justify-between gap-2 border-b border-white/5 py-2 text-xs">
             <span className="text-slate-300">{event.business_name || event.person_name || "—"} · {prettyPhone(event.phone)} · {event.state}</span>
             <span className="text-slate-400">{CALL_RESULT_LABELS[event.action] || event.action.replace(/_/g, " ")} · {event.created_at.slice(11, 16)} UTC</span>
@@ -759,18 +867,20 @@ export default function Phones() {
         {(tab === "leads" || tab === "contacts") && (
           (() => {
             const rows = tab === "leads" ? myLeads : myContacts;
+            if (!loaded.saved) return <p role="status" className="directory-help p-5">Loading saved leads and contacts…</p>;
+            if (loadErrors.saved && !rows.length) return null;
             if (rows.length === 0) {
               return (
                 <div className="px-4 py-10 text-center text-[13px] text-slate-500">
                   {tab === "leads"
-                    ? "No leads yet — press ✓Lead on the call sheet when someone says a project is coming."
-                    : "No stored contacts yet — press 💾Store or 📝Note on the call sheet to keep a number."}
+                    ? "No leads yet. Choose Lead on the call sheet when someone says a project is coming."
+                    : "No stored contacts yet. Choose Store or Note on the call sheet to keep a number."}
                 </div>
               );
             }
             return (
-              <div className="overflow-x-auto">
-                <table className="w-full text-[12.5px]">
+              <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Saved phone leads and contacts">
+                <table className="phone-table saved-phone-table w-full text-[12.5px]">
                   <thead>
                     <tr className="text-slate-500 text-left border-b border-white/5">
                       <th className="px-4 py-2.5 font-medium">Name</th>
@@ -790,7 +900,7 @@ export default function Phones() {
                         <td className="px-4 py-2.5 text-slate-200">{s.business_name || "—"}</td>
                         <td className="px-4 py-2.5 text-slate-400 capitalize">{s.trade || "—"}</td>
                         <td className="px-4 py-2.5">
-                          <span className="inline-flex items-center gap-1.5">
+                          <span className="phone-number inline-flex items-center gap-1.5">
                             <a
                               href={dialHref(s.phone)}
                               title={isChromeOS ? "Copy number and open Zoom Phone in browser" : "Call in Zoom Phone (requires the Zoom app and Zoom Phone sign-in)"}
@@ -806,7 +916,7 @@ export default function Phones() {
                         </td>
                         <td className="px-4 py-2.5">
                           {s.email ? (
-                            <span className="inline-flex items-center gap-1.5">
+                            <span className="phone-number inline-flex items-center gap-1.5">
                               <a
                                 href={`mailto:${s.email}`}
                                 className="text-indigo-300 hover:text-indigo-200"
@@ -837,12 +947,15 @@ export default function Phones() {
                         <td className="px-4 py-2.5 max-w-[240px]">
                           {noteSavedId === s.id ? (
                             <NoteEditor
+                              busy={noteSaving || pendingRows.has(`saved:${s.id}`)}
                               initial={s.note}
                               onSave={(note) => saveSavedNote(s.id, note)}
                               onCancel={() => setNoteSavedId(null)}
                             />
                           ) : (
                             <button
+                              type="button"
+                              disabled={pendingRows.has(`saved:${s.id}`)}
                               onClick={() => setNoteSavedId(s.id)}
                               className={`text-left ${
                                 s.note
@@ -856,9 +969,12 @@ export default function Phones() {
                         </td>
                         <td className="px-4 py-2.5">
                           <button
+                            type="button"
+                            disabled={pendingRows.has(`saved:${s.id}`)}
+                            aria-label={`Delete saved ${s.business_name || s.person_name || prettyPhone(s.phone)}`}
                             title="Delete from your account"
                             onClick={() => deleteSaved(s.id)}
-                            className="p-1.5 rounded-md text-slate-500 hover:text-red-400 hover:bg-red-500/10"
+                            className="p-1.5 rounded-md text-slate-500 hover:text-red-400 hover:bg-red-500/10 disabled:opacity-50"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>

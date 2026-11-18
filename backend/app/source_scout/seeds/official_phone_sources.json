@@ -1,0 +1,2443 @@
+[
+  {
+    "source_id": "or_ccb_active_official",
+    "state": "OR",
+    "scope": "statewide_license_jurisdiction",
+    "url": "https://data.oregon.gov/resource/g77e-6bhs.json",
+    "format": "soda",
+    "required_columns": [
+      "full_name",
+      "phone_number",
+      "license_number",
+      "license_type",
+      "lic_exp_date",
+      "city",
+      "state"
+    ],
+    "fields": {
+      "company": "full_name",
+      "phone": "phone_number",
+      "city": "city",
+      "mail_state": "state",
+      "expires": "lic_exp_date",
+      "trade": "license_type",
+      "license": "license_number",
+      "person": "rmi_name"
+    },
+    "allowed_statuses": [],
+    "status_policy": "Official dataset is CCB Active Licenses; reject client-parsed past lic_exp_date and malformed/missing dates.",
+    "expires_format": "%m/%d/%Y",
+    "trade_mapping": {
+      "RGC": "gc",
+      "CGC1": "gc",
+      "CGC2": "gc"
+    },
+    "unmapped_trade_policy": "state_only",
+    "where": "phone_number IS NOT NULL AND full_name IS NOT NULL AND license_type NOT IN ('OCHI','OCLS','RHISC','RLSC','RHEPSC')",
+    "pagination": {
+      "order": "license_number,license_type",
+      "page_size": 1000
+    },
+    "dedup": "Same legal license holder repeats across endorsements. Dedup normalized phone nationally; merge provenance by license_number plus license_type; do not emit a duplicate phone for each endorsement.",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes-result.json",
+    "notes": "full_name is the legal license holder matching Oregon Secretary of State business filing; individual sole proprietors may be person names. rmi_name is the Responsible Managing Individual. RLC means Residential Limited Contractor, NOT electrical. RSC/CSC1/CSC2 are generic specialty, not specific phone trades. LBPR is Lead Based Paint Renovation Contractor, not ordinary painting. Map remaining classes only after explicit proof.",
+    "excluded_irrelevant_types": {
+      "OCHI": "Oregon Certified Home Inspector",
+      "OCLS": "Oregon Certified Locksmith",
+      "RHISC": "Home Inspector Services Contractor",
+      "RLSC": "Residential Locksmith Services Contractor",
+      "RHEPSC": "Home Energy Performance Score Contractor"
+    },
+    "keep_unclassified": true,
+    "mail_state_only": true,
+    "order": "license_number,license_type",
+    "file_shape": {
+      "encoding": "utf-8-sig",
+      "header_row": 1
+    },
+    "trade_separator": "",
+    "filters": [
+      {
+        "column": "license_type",
+        "allowed": [
+          "RGC",
+          "CGC1",
+          "CGC2",
+          "RLC",
+          "RSC",
+          "CSC1",
+          "CSC2"
+        ]
+      }
+    ]
+  },
+  {
+    "source_id": "ca_cslb_master_official",
+    "state": "CA",
+    "scope": "statewide_license_jurisdiction",
+    "url": "https://www.cslb.ca.gov/OnlineServices/DataPortal/DownLoadFile.ashx?fName=MasterLicenseData&type=C",
+    "format": "csv_stream",
+    "encoding": "utf-8-sig",
+    "file_shape": {
+      "header_row": 1,
+      "encoding": "utf-8-sig"
+    },
+    "required_columns": [
+      "LicenseNo",
+      "BusinessName",
+      "BusinessPhone",
+      "City",
+      "State",
+      "ExpirationDate",
+      "PrimaryStatus",
+      "Classifications(s)"
+    ],
+    "fields": {
+      "company": "BusinessName",
+      "phone": "BusinessPhone",
+      "city": "City",
+      "mail_state": "State",
+      "status": "PrimaryStatus",
+      "expires": "ExpirationDate",
+      "trade": "Classifications(s)",
+      "license": "LicenseNo"
+    },
+    "allowed_statuses": [
+      "CLEAR"
+    ],
+    "expires_format": "%m/%d/%Y",
+    "trade_mapping": {
+      "B": "gc",
+      "B2": "gc",
+      "C4": "mechanical",
+      "C20": "mechanical",
+      "C9": "drywall",
+      "C10": "electrical",
+      "C15": "flooring",
+      "C6": "finishes",
+      "C27": "landscaping",
+      "C33": "painting",
+      "C36": "plumbing",
+      "C39": "roofing",
+      "C8": "concrete",
+      "C21": "demolition"
+    },
+    "trade_normalization": {
+      "split": "|",
+      "strip": true,
+      "remove_characters": [
+        "-"
+      ],
+      "uppercase": true
+    },
+    "unmapped_trade_policy": "state_only",
+    "where": null,
+    "refresh": "daily",
+    "snapshot_advertised": "2026-11-06",
+    "verified_at": "2026-11-11",
+    "verification_artifacts": [
+      "ca-download-result.json",
+      "ca-stats.json"
+    ],
+    "status_policy": "Only PrimaryStatus CLEAR and client-parsed ExpirationDate >= today; malformed/missing expiration skipped. CSV also includes expired-but-renewable, inactive and suspended licenses.",
+    "notes": "Anonymous public CSV found from standard CSLB dropdown/postback; download handler yields text/csv. No email supplied. Classifications(s) is pipe separated and uses mixed C10/C-6 notation. Do not substring-map C1 to C10. BusinessName is display company field; legal FullBusinessName often blank. National phone dedup merges multiple classifications and licenses.",
+    "keep_unclassified": true,
+    "mail_state_only": true,
+    "order": ":id",
+    "trade_separator": "|",
+    "filters": [
+      {
+        "column": "PrimaryStatus",
+        "allowed": [
+          "CLEAR"
+        ]
+      }
+    ],
+    "rewind_days": 7
+  },
+  {
+    "source_id": "nv_nscb_listing_official",
+    "state": "NV",
+    "scope": "statewide_license_jurisdiction",
+    "url": "https://app.nvcontractorsboard.com/Clients/nvscb/Public/ContractorListing/ListingSearch.aspx",
+    "format": "nv_listing",
+    "required_columns": [
+      "company",
+      "phone",
+      "license",
+      "status",
+      "expires",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "status": "status",
+      "expires": "expires",
+      "trade": "trade",
+      "license": "license"
+    },
+    "allowed_statuses": [
+      "Active"
+    ],
+    "expires_format": "%m-%d-%Y",
+    "trade_mapping": {
+      "B General Building": "gc",
+      "B-2 Residential and Small Commercial": "gc",
+      "B-7 Residential Remodeling": "gc",
+      "C-4 Painting and Decorating": "painting",
+      "C-5 Concrete Contracting": "concrete",
+      "C-10 Landscape Contracting": "landscaping",
+      "C-15 Roofing and Siding": "roofing",
+      "C-16 Finishing Floors": "flooring",
+      "C-21 Refrigeration and Air Conditioning": "mechanical",
+      "C-31 Wrecking": "demolition",
+      "C-2 Electrical": "electrical",
+      "B-6 Commercial Remodeling": "gc",
+      "B-7 Restricted Residential Remodeling": "gc",
+      "A-13 Wrecking Buildings": "demolition",
+      "C-15A Roofing": "roofing",
+      "C-16A Covering Floors": "flooring",
+      "C-17C Drywall": "drywall",
+      "C-1A Boilers": "mechanical",
+      "C-1D Plumbing": "plumbing",
+      "C-1F Heating Cooling and Circulating Air": "mechanical",
+      "C-21B Air Conditioning": "mechanical",
+      "C-2A Electrical Wiring": "electrical",
+      "C-3B Finish Carpentry": "finishes",
+      "C-3E Drywall": "drywall",
+      "C-4A Painting": "painting",
+      "C-4E Drywall": "drywall",
+      "C-21A Refrigeration": "mechanical",
+      "C-39 Installing Heaters": "mechanical"
+    },
+    "trade_normalization": {
+      "split": "\n",
+      "strip": true
+    },
+    "unmapped_trade_policy": "state_only",
+    "where": null,
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "parser_artifact": "nv_listing.py",
+    "parser_contract": "parse(body_bytes) -> list of normalized row dicts; fetch(county=\"0\", classification=\"0\", max_bytes=60000000) -> (rows, metadata, body_bytes). Uses public GET form hidden values then ordinary POST and cookie redirects. Does not call license-detail postbacks.",
+    "verification_artifact": "nv-statewide-summary.json",
+    "notes": "Statewide all-county/all-class request verified 19,215 Active records, 19,081 phone formats valid (14,461 unique phone digit strings before NANP validation), 52.4MB HTML within 60MB bound. Exact observed class tokens in nv-trade-stats.json. C-1 Plumbing and Heating is broad combined scope and left state-only; C-3 Carpentry Maintenance and Minor Repairs and C-17 Lathing/Plastering are not equivalent to finish carpentry/drywall and left state-only. Additional specific classifications can be mapped only with direct scope evidence. Some NV license holders mail in AZ/CA/WI/other states: jurisdiction NV; preserve mail_state, do not relabel mailing location as Nevada.",
+    "verified_rows": 19215,
+    "verified_phone_format_rows": 19081,
+    "verified_unique_phone_digits": 14461,
+    "keep_unclassified": true,
+    "mail_state_only": true,
+    "order": ":id",
+    "file_shape": {
+      "encoding": "utf-8-sig",
+      "header_row": 1
+    },
+    "trade_separator": "\n",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Active"
+        ]
+      }
+    ]
+  },
+  {
+    "source_id": "il_cdb_contractors",
+    "state": "IL",
+    "url": "https://illinois-edp.data.socrata.com/resource/3dh9-yktq.json",
+    "format": "soda",
+    "required_columns": [
+      "vendor_id",
+      "vendor_name",
+      "phone_number",
+      "types",
+      "trades",
+      "city",
+      "state",
+      "expiration_date"
+    ],
+    "fields": {
+      "company": "vendor_name",
+      "phone": "phone_number",
+      "city": "city",
+      "mail_state": "state",
+      "expires": "expiration_date",
+      "trade": "trades",
+      "license": "vendor_id",
+      "address": "street_address",
+      "zip": "zip_code"
+    },
+    "allowed_statuses": [],
+    "trade_mapping": {
+      "General": "gc",
+      "Electrical": "electrical",
+      "Plumbing": "plumbing",
+      "Heating, Ventilating & Air Conditioning": "mechanical",
+      "Heating": "mechanical",
+      "Ventilation": "mechanical",
+      "Roofing": "roofing",
+      "Concrete": "concrete",
+      "OTHER - Concrete": "concrete",
+      "Finishes": "finishes",
+      "OTHER - Landscaping": "landscaping",
+      "OTHER - Flooring": "flooring",
+      "OTHER - Painting": "painting",
+      "OTHER - Plaster/Drywall": "drywall"
+    },
+    "where": "(types like '%Contractor|%' OR types like '%Subcontractor|%' OR types like '%Construction Manager|%')",
+    "filter": {
+      "column": "types",
+      "delimiter": "|",
+      "allowed_tokens": [
+        "Contractor",
+        "Subcontractor",
+        "Construction Manager"
+      ]
+    },
+    "trade_delimiter": "|",
+    "status": "verified_connector_ready",
+    "refreshed": "2026-11-10",
+    "sample_stats": {
+      "downloaded": 2870,
+      "active_contractors_valid_phone": 1795,
+      "active_with_supported_trade": 1002,
+      "trade_counts": {
+        "gc": 286,
+        "concrete": 202,
+        "plumbing": 150,
+        "mechanical": 195,
+        "electrical": 235,
+        "landscaping": 4,
+        "roofing": 64,
+        "finishes": 209,
+        "flooring": 2,
+        "painting": 7,
+        "drywall": 1
+      },
+      "mailing_state_counts": {
+        "IL": 886,
+        "WI": 7,
+        "TX": 4,
+        "IN": 25,
+        "MO": 46,
+        "NY": 1,
+        "MI": 2,
+        "IA": 9,
+        "CA": 1,
+        "OH": 3,
+        "CO": 1,
+        "MD": 1,
+        "KY": 2,
+        "AL": 1,
+        "MN": 2,
+        "FL": 1,
+        "MS": 1,
+        "KS": 1,
+        "GA": 2,
+        "VA": 1,
+        "CT": 1,
+        "AZ": 1,
+        "NV": 1,
+        "NC": 1,
+        "CN": 1
+      }
+    },
+    "notes": [
+      "Use exact pipe tokens; pure suppliers, architects, engineers and generic vendors excluded.",
+      "General Requirements is a CSI division and must not be guessed into GC.",
+      "Demolition/Excavation is ambiguous combined scope; not mapped to demolition.",
+      "Mapping must fan out every confirmed trade token; a multi-trade contractor can support several buckets.",
+      "Dataset is Illinois CDB procurement registration/prequalification, not statewide IDFPR contractor license.",
+      "Treat IL as registration jurisdiction; state column is mailing state. Avoid silently advertising mailing address as verified IL local physical location."
+    ],
+    "verified_at": "2026-11-11",
+    "mail_state_only": true,
+    "keep_unclassified": true,
+    "scope": "public_work_registration",
+    "filters": [
+      {
+        "column": "types",
+        "separator": "|",
+        "allowed": [
+          "Contractor",
+          "Subcontractor",
+          "Construction Manager"
+        ]
+      }
+    ],
+    "trade_separator": "|",
+    "order": ":id"
+  },
+  {
+    "source_id": "ny_public_work_registry",
+    "state": "NY",
+    "url": "https://data.ny.gov/resource/i4jv-zkey.json",
+    "format": "soda",
+    "required_columns": [
+      "business_name",
+      "phone",
+      "city",
+      "state",
+      "status",
+      "certificate_number",
+      "expiration_date"
+    ],
+    "fields": {
+      "company": "business_name",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "state",
+      "status": "status",
+      "expires": "expiration_date",
+      "license": "certificate_number",
+      "address": "address",
+      "zip": "zip_code"
+    },
+    "allowed_statuses": [
+      "Active"
+    ],
+    "trade_mapping": {},
+    "where": "status='Active'",
+    "status": "research_only",
+    "refreshed": "2026-11-10",
+    "notes": [
+      "15,186 active public-work registry businesses, 249/250 sample valid phones.",
+      "business_type is Corporation/LLC legal form, not trade.",
+      "Rows include architects and food-service equipment vendors; require company/trade verification before serving."
+    ],
+    "verified_at": "2026-11-11",
+    "mail_state_only": true,
+    "keep_unclassified": true,
+    "scope": "public_work_registration",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Active"
+        ]
+      }
+    ],
+    "trade_separator": "",
+    "order": ":id"
+  },
+  {
+    "source_id": "tx_tdlr_electrical_csv",
+    "state": "TX",
+    "name": "TDLR daily electrical contractor roster",
+    "url": "https://www.tdlr.texas.gov/dbproduction2/Lteecele.csv",
+    "format": "csv",
+    "verified_at": "2026-11-11",
+    "scope": "state_license",
+    "required_columns": [
+      "LICENSE TYPE",
+      "LICENSE NUMBER",
+      "LICENSE EXPIRATION DATE",
+      "BUSINESS NAME",
+      "BUSINESS PHONE",
+      "BUSINESS CITY, STATE ZIP",
+      "LICENSE SUBTYPE"
+    ],
+    "fields": {
+      "company": [
+        "BUSINESS NAME",
+        "NAME"
+      ],
+      "phone": "BUSINESS PHONE",
+      "city_state_zip": "BUSINESS CITY, STATE ZIP",
+      "expires": "LICENSE EXPIRATION DATE",
+      "license": "LICENSE NUMBER",
+      "trade": "LICENSE TYPE"
+    },
+    "trade_mapping": {
+      "Electrical Contractor": "electrical"
+    },
+    "filters": [
+      {
+        "column": "LICENSE TYPE",
+        "allowed": [
+          "Electrical Contractor"
+        ]
+      },
+      {
+        "column": "LICENSE SUBTYPE",
+        "allowed": [
+          "EC"
+        ]
+      }
+    ],
+    "file_shape": {
+      "encoding": "cp1252"
+    },
+    "notes": "Company roster; expiration parsed before stocking; exclude individual/apprentice classes.",
+    "order": ":id"
+  },
+  {
+    "source_id": "tx_austin_issued_permits_official",
+    "state": "TX",
+    "scope": "city_permit_jurisdiction",
+    "url": "https://data.austintexas.gov/resource/3syk-w9eu.json",
+    "format": "soda",
+    "required_columns": [
+      "contractor_company_name",
+      "contractor_phone",
+      "contractor_city",
+      "contractor_trade",
+      "status_current",
+      "issue_date",
+      "permit_number"
+    ],
+    "fields": {
+      "company": "contractor_company_name",
+      "phone": "contractor_phone",
+      "city": "contractor_city",
+      "zip": "contractor_zip",
+      "trade": "contractor_trade",
+      "status": "status_current",
+      "license": "permit_number"
+    },
+    "allowed_statuses": [
+      "Active",
+      "Final"
+    ],
+    "trade_mapping": {
+      "General Contractor": "gc",
+      "Electrical Contractor": "electrical",
+      "Mechanical Contractor": "mechanical",
+      "Plumbing Contractor": "plumbing"
+    },
+    "where": "issue_date >= '{recent_cutoff}' AND contractor_phone IS NOT NULL AND contractor_company_name IS NOT NULL AND status_current IN ('Active','Final') AND contractor_trade IN ('General Contractor','Electrical Contractor','Mechanical Contractor','Plumbing Contractor')",
+    "pagination": {
+      "order": "issue_date DESC,permit_number ASC",
+      "page_size": 1000
+    },
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "ready-probes.json",
+    "notes": "issue_date is actual field. No contractor_state field: original_state is project state and must not become mail_state. expiresdate is permit expiry, not license expiry; omit license-expiry filter. One contractor repeats across permits; normalize/dedup phone globally. Active/Final recent phone-bearing records total 48,346.",
+    "order": "issue_date DESC,permit_number ASC",
+    "filters": [
+      {
+        "column": "status_current",
+        "allowed": [
+          "Active",
+          "Final"
+        ]
+      }
+    ]
+  },
+  {
+    "source_id": "fl_orlando_trade_permits_official",
+    "state": "FL",
+    "scope": "city_permit_jurisdiction",
+    "url": "https://data.cityoforlando.net/resource/ryhf-m453.json",
+    "format": "soda",
+    "required_columns": [
+      "contractor_name",
+      "contractor_phone_number",
+      "contractor_address",
+      "application_type",
+      "application_status",
+      "issue_permit_date",
+      "permit_number"
+    ],
+    "fields": {
+      "company": "contractor_name",
+      "phone": "contractor_phone_number",
+      "address": "contractor_address",
+      "trade": "application_type",
+      "status": "application_status",
+      "license": "permit_number"
+    },
+    "allowed_statuses": [
+      "Open",
+      "Finaled",
+      "Completed"
+    ],
+    "trade_mapping": {
+      "Electrical": "electrical",
+      "Mechanical Permit": "mechanical",
+      "Plumbing": "plumbing",
+      "Demolition Permit": "demolition"
+    },
+    "where": "issue_permit_date >= '{recent_cutoff}' AND contractor_phone_number IS NOT NULL AND contractor_name IS NOT NULL AND application_status IN ('Open','Finaled','Completed') AND application_type IN ('Electrical','Mechanical Permit','Plumbing','Demolition Permit')",
+    "pagination": {
+      "order": "issue_permit_date DESC,permit_number ASC",
+      "page_size": 1000
+    },
+    "combined_address": "contractor_address",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "ready-probes.json;final-probes.json",
+    "notes": "Official permit record contractor phone, not property owner or applicant phone. Full contractor address combines mailing city/state/ZIP. Building Permit is not proof of GC-specific trade and intentionally has no GC mapping. No license expiry field. Updated 2026-11-10.",
+    "order": "issue_permit_date DESC,permit_number ASC",
+    "filters": [
+      {
+        "column": "application_status",
+        "allowed": [
+          "Open",
+          "Finaled",
+          "Completed"
+        ]
+      }
+    ]
+  },
+  {
+    "source_id": "md_montgomery_new_home_builders_official",
+    "state": "MD",
+    "scope": "county_builder_license_jurisdiction",
+    "url": "https://data.montgomerycountymd.gov/resource/c7hs-c9qq.json",
+    "format": "soda",
+    "required_columns": [
+      "applicant",
+      "telephone",
+      "licensetype",
+      "licenseno",
+      "expiredate",
+      "city",
+      "state"
+    ],
+    "fields": {
+      "company": "applicant",
+      "phone": "telephone",
+      "city": "city",
+      "mail_state": "state",
+      "zip": "zip",
+      "address": "addr1",
+      "expires": "expiredate",
+      "trade": "licensetype",
+      "license": "licenseno"
+    },
+    "allowed_statuses": [],
+    "trade_mapping": {
+      "BUILDING CONTRACTORS LICENSE": "gc"
+    },
+    "where": "licensetype='BUILDING CONTRACTORS LICENSE' AND expiredate >= '{today}' AND telephone IS NOT NULL AND applicant IS NOT NULL",
+    "mail_state_only": true,
+    "pagination": {
+      "order": "licenseno ASC",
+      "page_size": 1000
+    },
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "ready-probes.json",
+    "notes": "Official business/building contractor license holder is applicant, including registered sole proprietors with person names. No applicant/company type split exists. Do not use additionalapplicant as company: it is often a person. Mailing state can be VA or another state; county/source jurisdiction remains MD. Do not label this a statewide MHIC roster.",
+    "order": "licenseno ASC",
+    "filters": [
+      {
+        "column": "licensetype",
+        "allowed": [
+          "BUILDING CONTRACTORS LICENSE"
+        ]
+      }
+    ]
+  },
+  {
+    "source_id": "ms_msboc_gc_commercial_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=B&searchType=Commercial&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "B",
+      "searchType": "Commercial",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "gc",
+    "classification_code": "B",
+    "classification_label": "BUILDING CONSTRUCTION",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "gc",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "gc": "gc"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_gc_residential_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=B&searchType=Residential&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "B",
+      "searchType": "Residential",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "gc",
+    "classification_code": "B",
+    "classification_label": "RESIDENTIAL BUILDER",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "gc",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "gc": "gc"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_drywall_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=S617&searchType=Commercial&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "S617",
+      "searchType": "Commercial",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "drywall",
+    "classification_code": "S617",
+    "classification_label": "ACCOUSTICAL/DRYWALL TREATMENT",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "drywall",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "drywall": "drywall"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_roofing_residential_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=S123&searchType=Residential&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "S123",
+      "searchType": "Residential",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "roofing",
+    "classification_code": "S123",
+    "classification_label": "ROOFING",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "roofing",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "roofing": "roofing"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_electrical_commercial_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=E&searchType=Commercial&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "E",
+      "searchType": "Commercial",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "electrical",
+    "classification_code": "E",
+    "classification_label": "ELECTRICAL WORK",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "electrical",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "electrical": "electrical"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_electrical_residential_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=RE&searchType=Residential&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "RE",
+      "searchType": "Residential",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "electrical",
+    "classification_code": "RE",
+    "classification_label": "RESIDENTIAL ELECTRICAL",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "electrical",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "electrical": "electrical"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_mechanical_commercial_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=F&searchType=Commercial&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "F",
+      "searchType": "Commercial",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "mechanical",
+    "classification_code": "F",
+    "classification_label": "MECHANICAL WORK",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "mechanical",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "mechanical": "mechanical"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_hvac_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=S056&searchType=Commercial&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "S056",
+      "searchType": "Commercial",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "mechanical",
+    "classification_code": "S056",
+    "classification_label": "HEAT, A/C, VENTILATION (HVAC)",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "mechanical",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "mechanical": "mechanical"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_plumbing_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=S107&searchType=Commercial&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "S107",
+      "searchType": "Commercial",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "plumbing",
+    "classification_code": "S107",
+    "classification_label": "PLUMBING",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "plumbing",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "plumbing": "plumbing"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_plumbing_residential_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=RP&searchType=Residential&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "RP",
+      "searchType": "Residential",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "plumbing",
+    "classification_code": "RP",
+    "classification_label": "RESIDENTIAL PLUMBING",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "plumbing",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "plumbing": "plumbing"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_demolition_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=S022&searchType=Commercial&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "S022",
+      "searchType": "Commercial",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "demolition",
+    "classification_code": "S022",
+    "classification_label": "DEMOLITION",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "demolition",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "demolition": "demolition"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_concrete_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=S182&searchType=Commercial&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "S182",
+      "searchType": "Commercial",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "concrete",
+    "classification_code": "S182",
+    "classification_label": "CONCRETE",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "concrete",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "concrete": "concrete"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_flooring_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=S046&searchType=Commercial&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "S046",
+      "searchType": "Commercial",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "flooring",
+    "classification_code": "S046",
+    "classification_label": "FLOOR COVERING",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "flooring",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "flooring": "flooring"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_painting_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=S732&searchType=Commercial&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "S732",
+      "searchType": "Commercial",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "painting",
+    "classification_code": "S732",
+    "classification_label": "PAINTING",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "painting",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "painting": "painting"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_landscaping_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=S612&searchType=Commercial&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "S612",
+      "searchType": "Commercial",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "landscaping",
+    "classification_code": "S612",
+    "classification_label": "LANDSCAPING, GRADING, BEAUTIFICATION",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "landscaping",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "landscaping": "landscaping"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "ms_msboc_finishes_official",
+    "state": "MS",
+    "scope": "statewide_license_jurisdiction",
+    "url": "http://search.msboc.us/ConsolidatedResults.cfm?ContractorType=&varDataSource=BOC&SearchStatus=LA&ClassCode=S461&searchType=Commercial&Advanced=1&ViewExcel=1",
+    "format": "msboc",
+    "query_params": {
+      "ContractorType": "",
+      "varDataSource": "BOC",
+      "SearchStatus": "LA",
+      "ClassCode": "S461",
+      "searchType": "Commercial",
+      "Advanced": "1",
+      "ViewExcel": "1"
+    },
+    "file_shape": {
+      "table_index": 0,
+      "header_row": 0,
+      "direct_rows": true,
+      "expected_row_cells": 8,
+      "row_columns": [
+        "Type",
+        "Company Name",
+        "License Number",
+        "Address",
+        "City",
+        "State",
+        "Zip",
+        "Phone"
+      ]
+    },
+    "required_columns": [
+      "type",
+      "company",
+      "license",
+      "address",
+      "city",
+      "mail_state",
+      "zip",
+      "phone",
+      "status",
+      "trade"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "mail_state",
+      "license": "license",
+      "status": "status",
+      "trade": "trade"
+    },
+    "allowed_statuses": [],
+    "fixed_trade": "finishes",
+    "classification_code": "S461",
+    "classification_label": "INTERIOR FINISHING",
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "final-probes.json;exports-probes.json",
+    "verification_level": "export_rows_verified",
+    "all_class_verification_artifact": "ms-all-live.json",
+    "notes": "HTML masquerading as Excel .xls; first table direct-child tr; actual records 8 direct td despite malformed four-cell header. License cell is leading license number plus Licensed; require exact Licensed and exclude Expired/Inactive/Unlicensed. SearchStatus LA is Licensed-Active; all three directly verified exports had zero Expired/Inactive. Expiry absent. Trade proven by official ClassCode query, not company-name guess. Mail state can be any USA state; source jurisdiction MS.",
+    "order": ":id",
+    "board_trade": "finishes",
+    "filters": [
+      {
+        "column": "status",
+        "allowed": [
+          "Licensed"
+        ]
+      }
+    ],
+    "trade_mapping": {
+      "finishes": "finishes"
+    },
+    "mail_state_only": true
+  },
+  {
+    "source_id": "wv_board_b_official",
+    "state": "WV",
+    "scope": "statewide_license_jurisdiction",
+    "url": "https://wvclboard.wv.gov/verify/ajax/",
+    "format": "wvclboard",
+    "search_params": {
+      "busiClas": "B"
+    },
+    "required_columns": [
+      "license",
+      "company",
+      "city",
+      "state",
+      "phone",
+      "class",
+      "expires"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "state",
+      "zip": "zip",
+      "address": "address",
+      "expires": "expires",
+      "trade": "class",
+      "license": "license"
+    },
+    "allowed_statuses": [],
+    "expires_format": "%m/%d/%Y",
+    "trade_mapping": {
+      "GENERAL BUILDING": "gc",
+      "RESIDENTIAL": "gc",
+      "MULTIFAMILY": "gc",
+      "MULTI-FAMILY": "gc",
+      "ELECTRICAL": "electrical",
+      "HVAC": "mechanical",
+      "PLUMBING": "plumbing",
+      "CONCRETE": "concrete",
+      "DRYWALL": "drywall",
+      "ROOFING": "roofing",
+      "DEMOLITION": "demolition",
+      "PAINTING": "painting",
+      "LANDSCAPING": "landscaping"
+    },
+    "trade_delimiter": ";",
+    "pagination": {
+      "page_size": 100
+    },
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "wv-module-live.json;wv-all-probes.json",
+    "fetcher_artifact": "wv_fetch.py",
+    "notes": "Anonymous session GET search form then documented POST verifySearch class code, POST verifyPage for source records. Code enum verified via /api/?CodeClass/CLASSIFICATIONS. Blank unrestricted query rejected by board; use valid classification queries only. Stop on 401/403/429/CAPTCHA. Board says database updated in real time. GENERAL ENGINEERING/SPECIALTY/PIPING/excavation/masonry do not imply any canonical trade. Retain multi-class tokens and dedup one contractor across class queries.",
+    "order": ":id",
+    "trade_separator": ";",
+    "mail_state_only": true,
+    "keep_unclassified": true
+  },
+  {
+    "source_id": "wv_board_a_official",
+    "state": "WV",
+    "scope": "statewide_license_jurisdiction",
+    "url": "https://wvclboard.wv.gov/verify/ajax/",
+    "format": "wvclboard",
+    "search_params": {
+      "busiClas": "A"
+    },
+    "required_columns": [
+      "license",
+      "company",
+      "city",
+      "state",
+      "phone",
+      "class",
+      "expires"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "state",
+      "zip": "zip",
+      "address": "address",
+      "expires": "expires",
+      "trade": "class",
+      "license": "license"
+    },
+    "allowed_statuses": [],
+    "expires_format": "%m/%d/%Y",
+    "trade_mapping": {
+      "GENERAL BUILDING": "gc",
+      "RESIDENTIAL": "gc",
+      "MULTIFAMILY": "gc",
+      "MULTI-FAMILY": "gc",
+      "ELECTRICAL": "electrical",
+      "HVAC": "mechanical",
+      "PLUMBING": "plumbing",
+      "CONCRETE": "concrete",
+      "DRYWALL": "drywall",
+      "ROOFING": "roofing",
+      "DEMOLITION": "demolition",
+      "PAINTING": "painting",
+      "LANDSCAPING": "landscaping"
+    },
+    "trade_delimiter": ";",
+    "pagination": {
+      "page_size": 100
+    },
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "wv-module-live.json;wv-all-probes.json",
+    "fetcher_artifact": "wv_fetch.py",
+    "notes": "Anonymous session GET search form then documented POST verifySearch class code, POST verifyPage for source records. Code enum verified via /api/?CodeClass/CLASSIFICATIONS. Blank unrestricted query rejected by board; use valid classification queries only. Stop on 401/403/429/CAPTCHA. Board says database updated in real time. GENERAL ENGINEERING/SPECIALTY/PIPING/excavation/masonry do not imply any canonical trade. Retain multi-class tokens and dedup one contractor across class queries.",
+    "order": ":id",
+    "trade_separator": ";",
+    "mail_state_only": true,
+    "keep_unclassified": true
+  },
+  {
+    "source_id": "wv_board_d_official",
+    "state": "WV",
+    "scope": "statewide_license_jurisdiction",
+    "url": "https://wvclboard.wv.gov/verify/ajax/",
+    "format": "wvclboard",
+    "search_params": {
+      "busiClas": "D"
+    },
+    "required_columns": [
+      "license",
+      "company",
+      "city",
+      "state",
+      "phone",
+      "class",
+      "expires"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "state",
+      "zip": "zip",
+      "address": "address",
+      "expires": "expires",
+      "trade": "class",
+      "license": "license"
+    },
+    "allowed_statuses": [],
+    "expires_format": "%m/%d/%Y",
+    "trade_mapping": {
+      "GENERAL BUILDING": "gc",
+      "RESIDENTIAL": "gc",
+      "MULTIFAMILY": "gc",
+      "MULTI-FAMILY": "gc",
+      "ELECTRICAL": "electrical",
+      "HVAC": "mechanical",
+      "PLUMBING": "plumbing",
+      "CONCRETE": "concrete",
+      "DRYWALL": "drywall",
+      "ROOFING": "roofing",
+      "DEMOLITION": "demolition",
+      "PAINTING": "painting",
+      "LANDSCAPING": "landscaping"
+    },
+    "trade_delimiter": ";",
+    "pagination": {
+      "page_size": 100
+    },
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "wv-module-live.json;wv-all-probes.json",
+    "fetcher_artifact": "wv_fetch.py",
+    "notes": "Anonymous session GET search form then documented POST verifySearch class code, POST verifyPage for source records. Code enum verified via /api/?CodeClass/CLASSIFICATIONS. Blank unrestricted query rejected by board; use valid classification queries only. Stop on 401/403/429/CAPTCHA. Board says database updated in real time. GENERAL ENGINEERING/SPECIALTY/PIPING/excavation/masonry do not imply any canonical trade. Retain multi-class tokens and dedup one contractor across class queries.",
+    "order": ":id",
+    "trade_separator": ";",
+    "mail_state_only": true,
+    "keep_unclassified": true
+  },
+  {
+    "source_id": "wv_board_g_official",
+    "state": "WV",
+    "scope": "statewide_license_jurisdiction",
+    "url": "https://wvclboard.wv.gov/verify/ajax/",
+    "format": "wvclboard",
+    "search_params": {
+      "busiClas": "G"
+    },
+    "required_columns": [
+      "license",
+      "company",
+      "city",
+      "state",
+      "phone",
+      "class",
+      "expires"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "state",
+      "zip": "zip",
+      "address": "address",
+      "expires": "expires",
+      "trade": "class",
+      "license": "license"
+    },
+    "allowed_statuses": [],
+    "expires_format": "%m/%d/%Y",
+    "trade_mapping": {
+      "GENERAL BUILDING": "gc",
+      "RESIDENTIAL": "gc",
+      "MULTIFAMILY": "gc",
+      "MULTI-FAMILY": "gc",
+      "ELECTRICAL": "electrical",
+      "HVAC": "mechanical",
+      "PLUMBING": "plumbing",
+      "CONCRETE": "concrete",
+      "DRYWALL": "drywall",
+      "ROOFING": "roofing",
+      "DEMOLITION": "demolition",
+      "PAINTING": "painting",
+      "LANDSCAPING": "landscaping"
+    },
+    "trade_delimiter": ";",
+    "pagination": {
+      "page_size": 100
+    },
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "wv-module-live.json;wv-all-probes.json",
+    "fetcher_artifact": "wv_fetch.py",
+    "notes": "Anonymous session GET search form then documented POST verifySearch class code, POST verifyPage for source records. Code enum verified via /api/?CodeClass/CLASSIFICATIONS. Blank unrestricted query rejected by board; use valid classification queries only. Stop on 401/403/429/CAPTCHA. Board says database updated in real time. GENERAL ENGINEERING/SPECIALTY/PIPING/excavation/masonry do not imply any canonical trade. Retain multi-class tokens and dedup one contractor across class queries.",
+    "order": ":id",
+    "trade_separator": ";",
+    "mail_state_only": true,
+    "keep_unclassified": true
+  },
+  {
+    "source_id": "wv_board_007_official",
+    "state": "WV",
+    "scope": "statewide_license_jurisdiction",
+    "url": "https://wvclboard.wv.gov/verify/ajax/",
+    "format": "wvclboard",
+    "search_params": {
+      "busiClas": "007"
+    },
+    "required_columns": [
+      "license",
+      "company",
+      "city",
+      "state",
+      "phone",
+      "class",
+      "expires"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "state",
+      "zip": "zip",
+      "address": "address",
+      "expires": "expires",
+      "trade": "class",
+      "license": "license"
+    },
+    "allowed_statuses": [],
+    "expires_format": "%m/%d/%Y",
+    "trade_mapping": {
+      "GENERAL BUILDING": "gc",
+      "RESIDENTIAL": "gc",
+      "MULTIFAMILY": "gc",
+      "MULTI-FAMILY": "gc",
+      "ELECTRICAL": "electrical",
+      "HVAC": "mechanical",
+      "PLUMBING": "plumbing",
+      "CONCRETE": "concrete",
+      "DRYWALL": "drywall",
+      "ROOFING": "roofing",
+      "DEMOLITION": "demolition",
+      "PAINTING": "painting",
+      "LANDSCAPING": "landscaping"
+    },
+    "trade_delimiter": ";",
+    "pagination": {
+      "page_size": 100
+    },
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "wv-module-live.json;wv-all-probes.json",
+    "fetcher_artifact": "wv_fetch.py",
+    "notes": "Anonymous session GET search form then documented POST verifySearch class code, POST verifyPage for source records. Code enum verified via /api/?CodeClass/CLASSIFICATIONS. Blank unrestricted query rejected by board; use valid classification queries only. Stop on 401/403/429/CAPTCHA. Board says database updated in real time. GENERAL ENGINEERING/SPECIALTY/PIPING/excavation/masonry do not imply any canonical trade. Retain multi-class tokens and dedup one contractor across class queries.",
+    "order": ":id",
+    "trade_separator": ";",
+    "mail_state_only": true,
+    "keep_unclassified": true
+  },
+  {
+    "source_id": "wv_board_e_official",
+    "state": "WV",
+    "scope": "statewide_license_jurisdiction",
+    "url": "https://wvclboard.wv.gov/verify/ajax/",
+    "format": "wvclboard",
+    "search_params": {
+      "busiClas": "E"
+    },
+    "required_columns": [
+      "license",
+      "company",
+      "city",
+      "state",
+      "phone",
+      "class",
+      "expires"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "state",
+      "zip": "zip",
+      "address": "address",
+      "expires": "expires",
+      "trade": "class",
+      "license": "license"
+    },
+    "allowed_statuses": [],
+    "expires_format": "%m/%d/%Y",
+    "trade_mapping": {
+      "GENERAL BUILDING": "gc",
+      "RESIDENTIAL": "gc",
+      "MULTIFAMILY": "gc",
+      "MULTI-FAMILY": "gc",
+      "ELECTRICAL": "electrical",
+      "HVAC": "mechanical",
+      "PLUMBING": "plumbing",
+      "CONCRETE": "concrete",
+      "DRYWALL": "drywall",
+      "ROOFING": "roofing",
+      "DEMOLITION": "demolition",
+      "PAINTING": "painting",
+      "LANDSCAPING": "landscaping"
+    },
+    "trade_delimiter": ";",
+    "pagination": {
+      "page_size": 100
+    },
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "wv-module-live.json;wv-all-probes.json",
+    "fetcher_artifact": "wv_fetch.py",
+    "notes": "Anonymous session GET search form then documented POST verifySearch class code, POST verifyPage for source records. Code enum verified via /api/?CodeClass/CLASSIFICATIONS. Blank unrestricted query rejected by board; use valid classification queries only. Stop on 401/403/429/CAPTCHA. Board says database updated in real time. GENERAL ENGINEERING/SPECIALTY/PIPING/excavation/masonry do not imply any canonical trade. Retain multi-class tokens and dedup one contractor across class queries.",
+    "order": ":id",
+    "trade_separator": ";",
+    "mail_state_only": true,
+    "keep_unclassified": true
+  },
+  {
+    "source_id": "wv_board_h_official",
+    "state": "WV",
+    "scope": "statewide_license_jurisdiction",
+    "url": "https://wvclboard.wv.gov/verify/ajax/",
+    "format": "wvclboard",
+    "search_params": {
+      "busiClas": "H"
+    },
+    "required_columns": [
+      "license",
+      "company",
+      "city",
+      "state",
+      "phone",
+      "class",
+      "expires"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "state",
+      "zip": "zip",
+      "address": "address",
+      "expires": "expires",
+      "trade": "class",
+      "license": "license"
+    },
+    "allowed_statuses": [],
+    "expires_format": "%m/%d/%Y",
+    "trade_mapping": {
+      "GENERAL BUILDING": "gc",
+      "RESIDENTIAL": "gc",
+      "MULTIFAMILY": "gc",
+      "MULTI-FAMILY": "gc",
+      "ELECTRICAL": "electrical",
+      "HVAC": "mechanical",
+      "PLUMBING": "plumbing",
+      "CONCRETE": "concrete",
+      "DRYWALL": "drywall",
+      "ROOFING": "roofing",
+      "DEMOLITION": "demolition",
+      "PAINTING": "painting",
+      "LANDSCAPING": "landscaping"
+    },
+    "trade_delimiter": ";",
+    "pagination": {
+      "page_size": 100
+    },
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "wv-module-live.json;wv-all-probes.json",
+    "fetcher_artifact": "wv_fetch.py",
+    "notes": "Anonymous session GET search form then documented POST verifySearch class code, POST verifyPage for source records. Code enum verified via /api/?CodeClass/CLASSIFICATIONS. Blank unrestricted query rejected by board; use valid classification queries only. Stop on 401/403/429/CAPTCHA. Board says database updated in real time. GENERAL ENGINEERING/SPECIALTY/PIPING/excavation/masonry do not imply any canonical trade. Retain multi-class tokens and dedup one contractor across class queries.",
+    "order": ":id",
+    "trade_separator": ";",
+    "mail_state_only": true,
+    "keep_unclassified": true
+  },
+  {
+    "source_id": "wv_board_i_official",
+    "state": "WV",
+    "scope": "statewide_license_jurisdiction",
+    "url": "https://wvclboard.wv.gov/verify/ajax/",
+    "format": "wvclboard",
+    "search_params": {
+      "busiClas": "I"
+    },
+    "required_columns": [
+      "license",
+      "company",
+      "city",
+      "state",
+      "phone",
+      "class",
+      "expires"
+    ],
+    "fields": {
+      "company": "company",
+      "phone": "phone",
+      "city": "city",
+      "mail_state": "state",
+      "zip": "zip",
+      "address": "address",
+      "expires": "expires",
+      "trade": "class",
+      "license": "license"
+    },
+    "allowed_statuses": [],
+    "expires_format": "%m/%d/%Y",
+    "trade_mapping": {
+      "GENERAL BUILDING": "gc",
+      "RESIDENTIAL": "gc",
+      "MULTIFAMILY": "gc",
+      "MULTI-FAMILY": "gc",
+      "ELECTRICAL": "electrical",
+      "HVAC": "mechanical",
+      "PLUMBING": "plumbing",
+      "CONCRETE": "concrete",
+      "DRYWALL": "drywall",
+      "ROOFING": "roofing",
+      "DEMOLITION": "demolition",
+      "PAINTING": "painting",
+      "LANDSCAPING": "landscaping"
+    },
+    "trade_delimiter": ";",
+    "pagination": {
+      "page_size": 100
+    },
+    "refresh": "daily",
+    "verified_at": "2026-11-11",
+    "verification_artifact": "wv-module-live.json;wv-all-probes.json",
+    "fetcher_artifact": "wv_fetch.py",
+    "notes": "Anonymous session GET search form then documented POST verifySearch class code, POST verifyPage for source records. Code enum verified via /api/?CodeClass/CLASSIFICATIONS. Blank unrestricted query rejected by board; use valid classification queries only. Stop on 401/403/429/CAPTCHA. Board says database updated in real time. GENERAL ENGINEERING/SPECIALTY/PIPING/excavation/masonry do not imply any canonical trade. Retain multi-class tokens and dedup one contractor across class queries.",
+    "order": ":id",
+    "trade_separator": ";",
+    "mail_state_only": true,
+    "keep_unclassified": true
+  },
+  {
+    "source_id": "wa_license",
+    "state": "WA",
+    "name": "Washington L&I Active Contractors",
+    "url": "https://data.wa.gov/resource/m8qx-ubtq.json",
+    "format": "soda",
+    "fields": {
+      "company": "businessname",
+      "phone": "phonenumber",
+      "person": "primaryprincipalname",
+      "city": "city",
+      "mail_state": "state",
+      "status": "contractorlicensestatus",
+      "trade": "specialtycode1desc",
+      "license": "contractorlicensenumber"
+    },
+    "required_columns": [
+      "businessname",
+      "phonenumber",
+      "city",
+      "state",
+      "contractorlicensestatus",
+      "specialtycode1desc"
+    ],
+    "filters": [
+      {
+        "column": "contractorlicensestatus",
+        "allowed": [
+          "ACTIVE"
+        ]
+      }
+    ],
+    "mail_state_only": true,
+    "where": "contractorlicensestatus='ACTIVE' AND phonenumber IS NOT NULL AND businessname IS NOT NULL",
+    "trade_mapping": {
+      "GENERAL": "gc",
+      "PLUMBING": "plumbing",
+      "ROOFING": "roofing",
+      "PAINTING/WALLCOVERING": "painting",
+      "DRY WALL": "drywall",
+      "Floor Covering and Counter Tops": "flooring",
+      "LANDSCAPING": "landscaping",
+      "CONCRETE": "concrete",
+      "Demolition and Salvage": "demolition",
+      "Heating/Vent/Air-Conditioning and Refrig (HVAC/R)": "mechanical",
+      "HVAC/RFRG": "mechanical"
+    },
+    "keep_unclassified": true,
+    "verified_at": "2026-11-11",
+    "scope": "existing_verified_phone_source",
+    "refresh": "daily"
+  },
+  {
+    "source_id": "de_prequalified",
+    "state": "DE",
+    "name": "Delaware Public Works Prequalified Contractors",
+    "url": "https://data.delaware.gov/resource/g7vn-fpb4.json",
+    "format": "soda",
+    "fields": {
+      "company": "company",
+      "phone": "phone_number",
+      "city": "city",
+      "mail_state": "state",
+      "trade": "trade_classification",
+      "expires": "dateexpire"
+    },
+    "required_columns": [
+      "company",
+      "phone_number",
+      "city",
+      "state",
+      "trade_classification",
+      "dateexpire"
+    ],
+    "mail_state_only": true,
+    "where": "dateexpire > '{today}' AND state='DE'",
+    "trade_mapping": {
+      "General Construction": "gc",
+      "Electric Power": "electrical",
+      "Mechanical": "mechanical",
+      "Plumbing": "plumbing",
+      "Roofing": "roofing",
+      "Painting": "painting",
+      "Concrete": "concrete",
+      "Demolition": "demolition"
+    },
+    "keep_unclassified": true,
+    "verified_at": "2026-11-11",
+    "scope": "existing_verified_phone_source",
+    "refresh": "daily"
+  }
+]

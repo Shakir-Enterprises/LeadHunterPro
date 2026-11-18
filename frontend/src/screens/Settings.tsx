@@ -3,15 +3,19 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, ShieldCheck, Info, Mail, Send, Trash2, CheckCircle2, AlertTriangle } from "lucide-react";
 import { ApiError, api, getStoredApiKey, googleAuthorizeUrl, setStoredApiKey } from "../api/client";
 import { PageHeader } from "../components/PageHeader";
+import { SendingPolicyNotice, useSendingPolicy } from "../components/SendingPolicyStatus";
+import { canSendFromAccount } from "../lib/emailAccountCapabilities";
 import { ConnectionStatus } from "../components/Topbar";
+import "../styles/account.css";
 
 /** The OAuth return banner: ?gmail=connected:<email> | ?gmail=error:<code>. */
 function readGmailBanner(): { ok: boolean; text: string } | null {
-  const m = /[?&]gmail=([^&]+)/.exec(window.location.search);
-  if (!m) return null;
+  const url = new URL(window.location.href);
+  const value = url.searchParams.get("gmail");
+  if (value === null) return null;
   // One-shot: show it, then take it out of the URL so a refresh doesn't re-show it.
-  window.history.replaceState({}, "", window.location.pathname);
-  const value = decodeURIComponent(m[1]);
+  url.searchParams.delete("gmail");
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
   if (value.startsWith("connected:")) {
     return { ok: true, text: `Gmail connected: ${value.slice("connected:".length)}` };
   }
@@ -37,13 +41,16 @@ export default function Settings() {
     username: "", password: "",
   });
   const queryClient = useQueryClient();
+  const sendingPolicy = useSendingPolicy();
 
   useEffect(() => {
-    setBanner(readGmailBanner());
+    const notification = readGmailBanner();
+    if (notification) setBanner(notification);
   }, []);
 
   function save() {
     setStoredApiKey(apiKey.trim());
+    void queryClient.invalidateQueries();
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   }
@@ -59,12 +66,15 @@ export default function Settings() {
   });
 
   const testSend = useMutation({
-    mutationFn: (id: number) => api.sendTestEmail(id),
-    onSuccess: (r) => setBanner({ ok: true, text: `Test email sent to ${r.to} — check that inbox.` }),
+    mutationFn: (id: number) => {
+      if (!sendingPolicy.allowed || !accounts.isSuccess || !canSendFromAccount(accounts.data?.find((account) => account.id === id))) throw new Error("Sending availability and account sending permission must be confirmed first.");
+      return api.sendTestEmail(id);
+    },
+    onSuccess: (r) => setBanner({ ok: true, text: r.sent ? `Test email sent to ${r.to}. Check that inbox.` : "Sending is in dry-run mode. No test email was sent." }),
     onError: (e) =>
       setBanner({
         ok: false,
-        text: e instanceof ApiError ? e.message : "Test send failed — is the backend reachable?",
+        text: e instanceof Error ? e.message : "Test send failed — is the backend reachable?",
       }),
   });
 
@@ -105,16 +115,21 @@ export default function Settings() {
   const configured = gmailStatus.data?.configured === true;
 
   return (
-    <div className="workspace-page page-settings">
+    <div className="workspace-page page-settings settings-page">
+      <div className="settings-header-row">
       <PageHeader
-        eyebrow="LeadHunter Pro"
-        title="Settings"
-        subtitle="API access, email sending, and connection details."
+        eyebrow="Your workspace"
+        title="Your workspace setup"
+        subtitle="Connect your mailboxes, manage access and check the workspace connection."
       />
+      </div>
+      <nav className="settings-section-nav" aria-label="Settings sections"><a href="#settings-email">Email accounts</a><a href="#settings-api">API access</a><a href="#settings-status">System status</a></nav>
+      <SendingPolicyNotice policy={sendingPolicy} />
       {(accounts.isError || gmailStatus.isError || disconnect.isError) && <div role="alert" className="mt-4 rounded-lg bg-rose-500/10 border border-rose-400/20 p-4 text-sm text-rose-200">{disconnect.isError ? "Could not disconnect this account. Please try again." : "Account connection details could not be loaded."}<button className="ml-2 underline" onClick={() => { void accounts.refetch(); void gmailStatus.refetch(); }}>Refresh</button></div>}
 
       {banner && (
         <div
+          role={banner.ok ? "status" : "alert"}
           className={`mt-4 flex items-start gap-2.5 rounded-lg border px-4 py-3 text-[13px] ${
             banner.ok
               ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-300"
@@ -127,14 +142,14 @@ export default function Settings() {
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           )}
           <p className="flex-1">{banner.text}</p>
-          <button onClick={() => setBanner(null)} className="text-slate-400 hover:text-slate-200">
+          <button type="button" aria-label="Dismiss notification" onClick={() => setBanner(null)} className="text-slate-400 hover:text-slate-200">
             ✕
           </button>
         </div>
       )}
 
       {/* Email accounts (sending) */}
-      <div className="mt-6 ui-panel rounded-xl border border-white/5 bg-white/[0.02] p-5">
+      <section id="settings-email" className="settings-section mt-6 ui-panel rounded-xl border border-white/5 bg-white/[0.02] p-5">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-lg bg-indigo-500/15 flex items-center justify-center shrink-0">
             <Mail className="w-[17px] h-[17px] text-indigo-400" strokeWidth={1.75} />
@@ -154,7 +169,7 @@ export default function Settings() {
               onClick={() => { window.location.href = googleAuthorizeUrl(); }}
               className="min-h-11 rounded-lg bg-indigo-600 px-4 py-2 text-[13px] font-semibold text-white hover:bg-indigo-500"
             >
-              + Connect Gmail
+              Connect Gmail
             </button>
           )}
           <button
@@ -167,7 +182,7 @@ export default function Settings() {
             }}
             className="min-h-11 rounded-lg border border-white/15 px-4 py-2 text-[13px] font-semibold text-slate-200 hover:bg-white/[0.06]"
           >
-            {showSmtpForm ? "Hide SMTP form" : "+ Connect SMTP"}
+            {showSmtpForm ? "Hide SMTP form" : "Connect SMTP"}
           </button>
         </div>
         {gmailStatus.isPending && <p role="status" className="mt-3 text-sm text-slate-400">Checking Gmail availability…</p>}
@@ -217,21 +232,22 @@ export default function Settings() {
 
         {accounts.isLoading && <p className="mt-4 text-[13px] text-slate-400">Loading accounts…</p>}
         {accounts.data && accounts.data.length > 0 && (
-          <ul className="mt-4 divide-y divide-white/5">
+          <ul className="settings-account-list mt-4 divide-y divide-white/5">
             {accounts.data.map((a) => (
               <li key={a.id} className="flex flex-wrap items-center gap-3 py-3">
                 <div className="min-w-[12rem] flex-1">
                   <p className="break-all text-[13.5px] text-slate-200">{a.email}</p>
                   <p className="text-xs text-slate-400">{a.provider === "smtp" ? "SMTP" : "Gmail"} · {a.status === "connected" ? "Connected" : a.status === "revoked" ? "Needs reconnect" : a.status}</p>
+                  {a.provider === "google" && a.status === "connected" && !canSendFromAccount(a) && <p className="mt-1 text-xs text-amber-300">Reconnect Gmail to grant sending permission before using campaigns or test emails.</p>}
                   {a.provider !== "smtp" && a.status === "connected" && !a.scopes.includes("gmail.readonly") && <p className="mt-1 text-xs text-amber-300">Reconnect Gmail to enable reply detection.</p>}
                   {a.provider !== "smtp" && a.status === "connected" && a.scopes.includes("gmail.readonly") && !a.scopes.includes("gmail.modify") && <p className="mt-1 text-xs text-amber-300">Reconnect Gmail to enable inbox actions.</p>}
                 </div>
                 <span className={`h-2 w-2 shrink-0 rounded-full ${a.status === "connected" ? "bg-emerald-400" : "bg-amber-400"}`} title={a.status} aria-label={a.status} />
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" onClick={() => testSend.mutate(a.id)} disabled={a.status !== "connected" || testSend.isPending} className="min-h-10 flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/[0.05] disabled:opacity-50">
+                  <button type="button" onClick={() => testSend.mutate(a.id)} disabled={!sendingPolicy.allowed || !accounts.isSuccess || !canSendFromAccount(a) || testSend.isPending || disconnect.isPending && disconnect.variables === a.id} className="min-h-10 flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/[0.05] disabled:opacity-50">
                     <Send className="h-3.5 w-3.5" />{testSend.isPending && testSend.variables === a.id ? "Sending…" : "Send test"}
                   </button>
-                  <button type="button" onClick={() => disconnect.mutate(a.id)} disabled={disconnect.isPending} className="min-h-10 flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/10 disabled:opacity-50">
+                  <button type="button" onClick={() => disconnect.mutate(a.id)} disabled={disconnect.isPending || testSend.isPending && testSend.variables === a.id} className="min-h-10 flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/10 disabled:opacity-50">
                     <Trash2 className="h-3.5 w-3.5" />Disconnect
                   </button>
                 </div>
@@ -239,11 +255,11 @@ export default function Settings() {
             ))}
           </ul>
         )}
-        {accounts.data && accounts.data.length === 0 && <p className="mt-4 text-sm text-slate-400">No sending accounts connected yet.</p>}
-      </div>
+        {accounts.data && accounts.data.length === 0 && <div className="settings-account-empty"><Mail size={24} /><strong>Your sending accounts will appear here</strong><p>Connect Gmail or SMTP to prepare campaigns from your own mailbox.</p></div>}
+      </section>
 
       {/* API key */}
-      <div className="mt-5 ui-panel rounded-xl border border-white/5 bg-white/[0.02] p-5">
+      <section id="settings-api" className="settings-section mt-5 ui-panel rounded-xl border border-white/5 bg-white/[0.02] p-5">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-lg bg-indigo-500/15 flex items-center justify-center shrink-0">
             <KeyRound className="w-[17px] h-[17px] text-indigo-400" strokeWidth={1.75} />
@@ -255,8 +271,10 @@ export default function Settings() {
             </p>
           </div>
         </div>
-        <div className="mt-4 flex gap-2">
+        <div className="settings-api-controls mt-4">
           <input
+            aria-label="Workspace API key"
+            autoComplete="off"
             type={showKey ? "text" : "password"}
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
@@ -264,22 +282,26 @@ export default function Settings() {
             className="flex-1 bg-white/[0.04] border border-white/5 rounded-lg px-3.5 py-2.5 text-[13px] text-slate-300 placeholder:text-slate-500 outline-none focus:ring-2 focus:ring-indigo-500/40"
           />
           <button
+            type="button"
+            aria-pressed={showKey}
+            aria-label={showKey ? "Hide API key" : "Show API key"}
             onClick={() => setShowKey((v) => !v)}
             className="rounded-lg border border-white/5 px-3 text-[12.5px] text-slate-400 hover:bg-white/[0.04]"
           >
             {showKey ? "Hide" : "Show"}
           </button>
           <button
+            type="button"
             onClick={save}
             className="rounded-lg bg-indigo-600 px-4 text-[13px] font-semibold text-white hover:bg-indigo-500"
           >
             {saved ? "Saved ✓" : "Save"}
           </button>
         </div>
-      </div>
+      </section>
 
       {/* Connection */}
-      <div className="mt-5 ui-panel rounded-xl border border-white/5 bg-white/[0.02] p-5">
+      <section id="settings-status" className="settings-section mt-5 ui-panel rounded-xl border border-white/5 bg-white/[0.02] p-5">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-lg bg-indigo-500/15 flex items-center justify-center shrink-0">
             <ShieldCheck className="w-[17px] h-[17px] text-indigo-400" strokeWidth={1.75} />
@@ -290,7 +312,7 @@ export default function Settings() {
           </div>
         </div>
         <div className="mt-4 inline-flex"><ConnectionStatus /></div>
-      </div>
+      </section>
 
       <div className="mt-5 flex items-start gap-2.5 text-[12px] text-slate-500">
         <Info className="w-4 h-4 shrink-0 mt-0.5" />

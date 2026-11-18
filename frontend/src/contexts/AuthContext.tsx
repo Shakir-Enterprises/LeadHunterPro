@@ -4,16 +4,18 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { api } from "../api/client";
+import { api, ApiError, type AuthIdentity } from "../api/client";
 import {
   ACTIVE_TENANT_KEY, chooseTenant, tenantStorageKey,
 } from "../lib/tenantSelection";
 import type { TenantMembership } from "../lib/tenantSelection";
+import { createAuthMutationQueue } from "../lib/authSession";
 
-interface AuthUser {
+export interface AuthUser {
   id: string;
   username: string;
   name: string;
@@ -26,7 +28,7 @@ interface AuthUser {
   category: "emails" | "phones" | "both";
 }
 
-interface AuthState {
+export interface AuthState {
   user: AuthUser | null;
   token: string | null;
   loading: boolean;
@@ -38,6 +40,8 @@ interface AuthState {
   tenants: TenantMembership[];
   activeTenantId: string;
   tenantError: string;
+  sessionError: string;
+  retrySession: () => void;
   switchTenant: (tenantId: string) => void;
   login: (username: string, password: string) => Promise<void>;
   signup: (
@@ -47,33 +51,39 @@ interface AuthState {
     name?: string,
     category?: "emails" | "phones" | "both",
   ) => Promise<void>;
-  logout: () => void;
-  resetPassword: (username: string, newPassword: string) => Promise<void>;
+  logout: () => Promise<void>;
+  resetPassword: (resetToken: string, newPassword: string) => Promise<void>;
 }
 
-const AuthContext = createContext<AuthState | null>(null);
+export const AuthContext = createContext<AuthState | null>(null);
 
 const TOKEN_KEY = "leadhunter.jwt";
 
-function decodeJwtPayload(token: string): Record<string, unknown> | null {
+function verifiedUser(me: AuthIdentity): AuthUser {
+  if (!me.user_id || !me.username) throw new Error("The server returned an incomplete session.");
+  return {
+    id: me.user_id, username: me.username, name: me.name ?? "",
+    is_admin: me.is_admin === true, is_platform_admin: me.is_platform_admin === true,
+    admin_permissions: me.admin_permissions ?? [],
+    category: me.category ?? "both",
+  };
+}
+
+function legacyToken(): string {
+  try { return localStorage.getItem(TOKEN_KEY) ?? ""; } catch { return ""; }
+}
+
+function removeClientCredentials() {
   try {
-    const base64 = token.split(".")[1];
-    const json = atob(base64.replace(/-/g, "+").replace(/_/g, "/"));
-    return JSON.parse(json);
-  } catch {
-    return null;
-  }
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(ACTIVE_TENANT_KEY);
+  } catch { /* Cookie sessions still work when browser storage is unavailable. */ }
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const queryClient = useQueryClient();
-  const [token, setToken] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem(TOKEN_KEY);
-    } catch {
-      return null;
-    }
-  });
+  // Only an in-memory presence marker; the session secret is a HttpOnly cookie.
+  const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [authEnabled, setAuthEnabled] = useState<boolean | null>(null);
@@ -83,6 +93,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [tenantLoading, setTenantLoading] = useState(false);
   const [tenantChecked, setTenantChecked] = useState(false);
   const [tenantError, setTenantError] = useState("");
+  const [sessionError, setSessionError] = useState("");
+  const [sessionCheck, setSessionCheck] = useState(0);
+  const sessionEpoch = useRef(0);
+  const enqueueAuthMutation = useRef(createAuthMutationQueue()).current;
+  const retrySession = useCallback(() => setSessionCheck((current) => current + 1), []);
 
   // Boot check: is the login page on or off? Fail-SAFE — if the check can't
   // reach the backend, assume login is required (the protected default).
@@ -107,60 +122,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // On mount (or token change), decode user from JWT payload.
+  // Adopt only canonical identity verified by /me; never trust decoded JWT claims.
   useEffect(() => {
-    if (!token) {
-      setUser(null);
-      setLoading(false);
-      return;
-    }
-    const payload = decodeJwtPayload(token);
-    if (payload && payload.user_id && payload.exp) {
-      const expiresAt = (payload.exp as number) * 1000;
-      if (Date.now() < expiresAt) {
-        setUser({
-          id: payload.user_id as string,
-          username: (payload.username as string) || "",
-          name: (payload.name as string) || "",
-          is_admin: Boolean(payload.is_admin),
-          admin_permissions: [],
-          is_platform_admin: Boolean(payload.is_platform_admin),
-          category: (payload.category as AuthUser["category"]) || "both",
+    let cancelled = false;
+    const epoch = ++sessionEpoch.current;
+    setLoading(true);
+    setSessionError("");
+    async function check() {
+      try {
+        const me = await enqueueAuthMutation(async () => {
+          if (cancelled || epoch !== sessionEpoch.current) return null;
+          try { return await api.getMe(); }
+          catch (error) {
+            const oldToken = legacyToken();
+            if (!(error instanceof ApiError) || error.status !== 401 || !oldToken) throw error;
+            if (cancelled || epoch !== sessionEpoch.current) return null;
+            await api.migrateSession(oldToken);
+            if (cancelled || epoch !== sessionEpoch.current) return null;
+            // Verify a usable cookie before deleting the legacy credential.
+            try { return await api.getMe(); }
+            catch { throw new Error("Browser session could not be established. Try signing in again."); }
+          }
         });
-      } else {
-        // Token expired
-        localStorage.removeItem(TOKEN_KEY);
+        if (!me) return;
+        const identity = verifiedUser(me);
+        if (cancelled || epoch !== sessionEpoch.current) return;
+        removeClientCredentials();
+        setUser(identity);
+        setToken("cookie");
+      } catch (error) {
+        if (cancelled || epoch !== sessionEpoch.current) return;
         setToken(null);
         setUser(null);
+        queryClient.clear();
+        if (error instanceof ApiError && error.status === 401) removeClientCredentials();
+        else setSessionError("Your session could not be checked. Please reconnect and try again.");
+      } finally {
+        if (!cancelled && epoch === sessionEpoch.current) setLoading(false);
       }
-    } else {
-      localStorage.removeItem(TOKEN_KEY);
-      setToken(null);
-      setUser(null);
     }
-    setLoading(false);
-  }, [token]);
-
-  // Permissions are read from the server so a grant or revocation takes effect
-  // without waiting for the existing JWT to expire.
-  useEffect(() => {
-    if (!token) return;
-    let cancelled = false;
-    api.getMe().then((me) => {
-      if (cancelled) return;
-      setUser((current) => current && current.id === me.user_id ? {
-        ...current,
-        name: me.name ?? current.name,
-        is_admin: me.is_admin,
-        admin_permissions: me.admin_permissions ?? [],
-      } : current);
-    }).catch(() => { /* Keep the token's identity until the next auth check. */ });
+    void check();
     return () => { cancelled = true; };
-  }, [token]);
+  }, [enqueueAuthMutation, queryClient, sessionCheck]);
 
   useEffect(() => {
     let cancelled = false;
     if (!token || !user || !tenantMode) {
+      setTenantLoading(false);
       setTenants([]);
       setActiveTenantId("");
       setTenantError("");
@@ -215,21 +223,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     window.location.reload();
   }, [queryClient, tenants, user]);
 
-  const storeToken = useCallback((t: string) => {
-    try { localStorage.removeItem(ACTIVE_TENANT_KEY); } catch { /* private mode */ }
+  const adoptBrowserSession = useCallback(async (epoch: number) => {
+    if (epoch !== sessionEpoch.current) throw new Error("A newer session action has started.");
+    const identity = verifiedUser(await api.getMe());
+    if (epoch !== sessionEpoch.current) throw new Error("A newer session action has started.");
+    removeClientCredentials();
     queryClient.clear();
-    localStorage.setItem(TOKEN_KEY, t);
-    setUser(null);
+    setUser(identity);
     setTenantChecked(false);
-    setToken(t);
+    setToken("cookie");
+    setSessionError("");
   }, [queryClient]);
 
   const login = useCallback(
     async (username: string, password: string) => {
-      const res = await api.login(username, password);
-      storeToken(res.token);
+      const epoch = ++sessionEpoch.current;
+      try {
+        await enqueueAuthMutation(async () => {
+          await api.login(username, password);
+          await adoptBrowserSession(epoch);
+        });
+      } finally { if (epoch === sessionEpoch.current) setLoading(false); }
     },
-    [storeToken],
+    [adoptBrowserSession, enqueueAuthMutation],
   );
 
   const signup = useCallback(
@@ -240,31 +256,52 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       name = "",
       category: "emails" | "phones" | "both" = "both",
     ) => {
-      const res = await api.signup(username, email, password, name, category);
-      storeToken(res.token);
+      const epoch = ++sessionEpoch.current;
+      try {
+        await enqueueAuthMutation(async () => {
+          await api.signup(username, email, password, name, category);
+          await adoptBrowserSession(epoch);
+        });
+      } finally { if (epoch === sessionEpoch.current) setLoading(false); }
     },
-    [storeToken],
+    [adoptBrowserSession, enqueueAuthMutation],
   );
 
-  const logout = useCallback(() => {
-    // Record the logout in the admin activity log first (fire-and-forget —
-    // the token is discarded either way, the log entry is best-effort).
-    api.logout().catch(() => undefined);
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(ACTIVE_TENANT_KEY);
+  const clearBrowserSession = useCallback((epoch: number) => {
+    if (epoch !== sessionEpoch.current) return;
+    removeClientCredentials();
     queryClient.clear();
     setToken(null);
     setUser(null);
     setTenants([]);
     setActiveTenantId("");
     setTenantChecked(false);
+    setTenantLoading(false);
+    setSessionError("");
+    setLoading(false);
   }, [queryClient]);
 
+  const logout = useCallback(async () => {
+    const epoch = ++sessionEpoch.current;
+    try { await enqueueAuthMutation(async () => { await api.logout(); clearBrowserSession(epoch); }); }
+    catch (error) {
+      if (epoch !== sessionEpoch.current) return;
+      if (error instanceof ApiError && error.status === 401) clearBrowserSession(epoch);
+      else setSessionError("Sign-out could not be confirmed. Please reconnect and try again.");
+    } finally { if (epoch === sessionEpoch.current) setLoading(false); }
+  }, [clearBrowserSession, enqueueAuthMutation]);
+
   const resetPassword = useCallback(
-    async (username: string, newPassword: string) => {
-      await api.resetPassword(username, newPassword);
+    async (resetToken: string, newPassword: string) => {
+      const epoch = ++sessionEpoch.current;
+      try {
+        await enqueueAuthMutation(async () => {
+          await api.resetPassword(resetToken, newPassword);
+          clearBrowserSession(epoch);
+        });
+      } finally { if (epoch === sessionEpoch.current) setLoading(false); }
     },
-    [],
+    [clearBrowserSession, enqueueAuthMutation],
   );
 
   // The app can't route until BOTH the token check and the auth-mode check
@@ -275,10 +312,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo(
     () => ({ user, token, loading: bootLoading, authEnabled,
-      tenantMode: tenantMode === true, tenants, activeTenantId, tenantError, switchTenant,
+      tenantMode: tenantMode === true, tenants, activeTenantId, tenantError, sessionError, retrySession, switchTenant,
       login, signup, logout, resetPassword }),
     [user, token, bootLoading, authEnabled, tenantMode, tenants, activeTenantId,
-      tenantError, switchTenant, login, signup, logout, resetPassword],
+      tenantError, sessionError, retrySession, switchTenant, login, signup, logout, resetPassword],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

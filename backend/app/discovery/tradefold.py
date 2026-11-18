@@ -141,6 +141,12 @@ def normalize_trade(raw: str) -> str:
     return ""
 
 
+def matching_trades(raw: str) -> frozenset[str]:
+    """All explicit trade aliases in a label, preserving multi-trade evidence."""
+    text = (raw or '').strip().lower()
+    return frozenset(canonical for canonical, pattern in _TRADE_ALIASES if pattern.search(text))
+
+
 def trade_label(trade: str) -> str:
     """The founder's exact UI spelling for a canonical slug ('' -> '')."""
     return TRADE_LABELS.get(trade, "")

@@ -52,7 +52,7 @@ def _setup(tmp_path, monkeypatch):
     monkeypatch.setattr(ea.settings, "PUBLIC_BASE_URL", "https://app.example.com")
 
     token = create_access_token(user.id, user.is_admin, username=user.username)
-    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    client = TestClient(app, base_url="https://app.example.com", headers={"Authorization": f"Bearer {token}"})
     return client, user, email_store
 
 
@@ -175,14 +175,14 @@ def test_authorize_unconfigured_503(tmp_path, monkeypatch):
     client, user, _ = _setup(tmp_path, monkeypatch)
     monkeypatch.setattr(ea.settings, "GOOGLE_CLIENT_ID", "")
     monkeypatch.setattr(ea.settings, "GOOGLE_CLIENT_SECRET", "")
-    resp = client.get("/api/v1/email-accounts/google/authorize",
-                      params={"token": "anything"})
+    resp = client.get("/api/v1/email-accounts/google/authorize")
     assert resp.status_code == 503
     assert "GOOGLE_CLIENT_ID" in resp.json()["detail"]
 
 
 def test_authorize_bad_token_401(tmp_path, monkeypatch):
     client, user, _ = _setup(tmp_path, monkeypatch)
+    client.headers["Authorization"] = "Bearer not-a-jwt"
     resp = client.get("/api/v1/email-accounts/google/authorize",
                       params={"token": "not-a-jwt"})
     assert resp.status_code == 401
@@ -190,16 +190,14 @@ def test_authorize_bad_token_401(tmp_path, monkeypatch):
 
 def test_authorize_missing_token_401(tmp_path, monkeypatch):
     client, user, _ = _setup(tmp_path, monkeypatch)
+    client.headers.pop("Authorization")
     resp = client.get("/api/v1/email-accounts/google/authorize")
     assert resp.status_code == 401
 
 
 def test_authorize_302_to_google(tmp_path, monkeypatch):
     client, user, _ = _setup(tmp_path, monkeypatch)
-    from app.auth.jwt import create_access_token
-    token = create_access_token(user.id, user.is_admin, username=user.username)
-    resp = client.get("/api/v1/email-accounts/google/authorize",
-                      params={"token": token}, follow_redirects=False)
+    resp = client.get("/api/v1/email-accounts/google/authorize", follow_redirects=False)
     assert resp.status_code == 302
     location = resp.headers["location"]
     assert location.startswith("https://accounts.google.com/o/oauth2/v2/auth")
@@ -208,6 +206,32 @@ def test_authorize_302_to_google(tmp_path, monkeypatch):
     from urllib.parse import unquote
     state = unquote([p for p in location.split("&") if p.startswith("state=")][0].split("=", 1)[1])
     assert google.verify_state(state) == user.id
+
+
+def test_authorize_cookie_rejects_query_only_and_revoked_credentials(tmp_path, monkeypatch):
+    import app.auth.dependencies as deps
+    from app.auth.browser_session import SESSION_COOKIE_NAME
+    from app.auth.jwt import create_access_token, decode_access_token
+    from app.auth.security import get_security_store
+    client, user, _ = _setup(tmp_path, monkeypatch)
+    token = create_access_token(user.id)
+    client.headers.pop("Authorization")
+    # A JWT in a navigation URL no longer authenticates this route.
+    assert client.get("/api/v1/email-accounts/google/authorize", params={"token": token}, follow_redirects=False).status_code == 401
+    client.cookies.set(SESSION_COOKIE_NAME, token, domain="app.example.com", path="/")
+    result = client.get("/api/v1/email-accounts/google/authorize", follow_redirects=False)
+    assert result.status_code == 302
+    assert result.headers["cache-control"] == "no-store" and result.headers["referrer-policy"] == "no-referrer"
+    get_security_store(deps._user_store()).revoke_session(user.id, decode_access_token(token))
+    assert client.get("/api/v1/email-accounts/google/authorize", follow_redirects=False).status_code == 401
+
+
+def test_authorize_password_rotation_revokes_bearer(tmp_path, monkeypatch):
+    import app.auth.dependencies as deps
+    client, user, _ = _setup(tmp_path, monkeypatch)
+    get_store = deps._user_store()
+    assert get_store.reset_password(user.username, "Quiet forests after midnight!")
+    assert client.get("/api/v1/email-accounts/google/authorize", follow_redirects=False).status_code == 401
 
 
 # ---------------------------------------------------------------------------

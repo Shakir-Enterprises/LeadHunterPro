@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from tests.fixtures.research_source_support import (
+    TEST_BUSINESS, BOB, source_fact, no_person,
+)
+
 import json
 
 from app.lead_research.agent import AILeadResearchAgent
@@ -18,24 +22,25 @@ def _service(tmp_path):
     """Build a service with all fake seams and a temp DB."""
     company = CompanyResearcher(
         ai_ask=make_fake_ai({
-            "company_name": "Test Co", "industry": "GC", "location": "TX", "website": "https://test.com",
-            "facts": [{"claim": "Test fact", "source_url": "https://test.com", "source_type": "website", "confidence": "verified"}],
+            "company_name": "Test Co", "industry": "General Contractor", "location": "TX", "website": "https://test.com",
+            "facts": [source_fact(TEST_BUSINESS, "https://test.com/about"), source_fact("Test Co needs estimating services.", "https://test.com/about")],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=make_fake_fetch({"https://test.com": "<html>Test Co</html>", "https://test.com/about": "<html>" + TEST_BUSINESS + " Test Co needs estimating services.</html>", "https://test.com/team": "<html>" + BOB + "</html>"}),
         refine_domain=make_fake_refine("test.com"),
     )
+    company.research_deep = lambda domain, company_name, **kwargs: []
     person = PersonResearcherAI(
-        deterministic=None,
+        deterministic=no_person,
         ai_ask=make_fake_ai({
             "person_name": "Bob", "person_role": "PM", "role_relevance": True, "bound": True,
-            "evidence": [{"claim": "Team page", "source_url": "https://test.com/team", "source_type": "website", "confidence": "verified"}],
+            "evidence": [source_fact(BOB, 'https://test.com/team', source_type='website', source_note='')],
         }),
         search=make_fake_search(),
-        fetch_page=make_fake_fetch(),
+        fetch_page=make_fake_fetch({"https://test.com": "<html>Test Co</html>", "https://test.com/about": "<html>" + TEST_BUSINESS + " Test Co needs estimating services.</html>", "https://test.com/team": "<html>" + BOB + "</html>"}),
     )
     intent = IntentTimingAnalyzer(ai_ask=make_fake_ai({
-        "needs_estimation": "yes", "signal": "Active", "reason": "Bids", "evidence": [],
+        "needs_estimation": "yes", "signal": "Active", "reason": "Bids", "evidence": [source_fact("Test Co needs estimating services.", "https://test.com/about")],
         "timing_window": "now", "timing_reason": "Q1", "timing_events": [],
     }))
     scorer = LeadScorer(ai_ask=make_fake_ai({

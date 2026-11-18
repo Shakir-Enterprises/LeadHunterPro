@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from app.auth.dependencies import get_current_user
 from app.auth.models import User
+from app.core.research_availability import UNAVAILABLE_MESSAGE, is_research_disabled
 from app.leads.import_files import ImportFileError, extract_emails
 from app.leads.import_research_store import ImportResearchStore
 
@@ -23,11 +24,16 @@ def _store() -> ImportResearchStore:
 @router.post("", status_code=201)
 def upload_leads(file: UploadFile = File(...), name: str = Form(""),
                  user: User = Depends(get_current_user)) -> dict:
+    store = _store()
+    if is_research_disabled(store._db_path):
+        raise HTTPException(status_code=503, detail=UNAVAILABLE_MESSAGE)
     try:
         emails, rejected = extract_emails(file.file, file.filename or "upload.txt")
     except ImportFileError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    job = _store().create_job(user.id, file.filename or "upload.txt",
+    if is_research_disabled(store._db_path):
+        raise HTTPException(status_code=503, detail=UNAVAILABLE_MESSAGE)
+    job = store.create_job(user.id, file.filename or "upload.txt",
                               emails, rejected, name)
     return {"job": job, "quota": quota(user)}
 
@@ -97,6 +103,10 @@ def pause_import(job_id: str, user: User = Depends(get_current_user)) -> dict:
 @router.post("/{job_id}/resume")
 def resume_import(job_id: str, user: User = Depends(get_current_user)) -> dict:
     store = _store()
+    if store.get_job(job_id, user.id) is None:
+        raise HTTPException(status_code=409, detail="Upload cannot be resumed")
+    if is_research_disabled(store._db_path):
+        raise HTTPException(status_code=503, detail=UNAVAILABLE_MESSAGE)
     if not store.resume_job(job_id, user.id):
         raise HTTPException(status_code=409, detail="Upload cannot be resumed")
     return store.get_job(job_id, user.id)

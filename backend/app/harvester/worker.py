@@ -165,6 +165,8 @@ class HarvesterWorker:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._email_thread: threading.Thread | None = None
+        self._heartbeat_thread: threading.Thread | None = None
+        self._heartbeat_interval_s: float = 15.0  # Update heartbeat every 15s
 
     # -- lifecycle -----------------------------------------------------------
 
@@ -179,6 +181,13 @@ class HarvesterWorker:
             target=self._run_emails_forever, name="harvester-emails",
             daemon=True,
         )
+        # Separate heartbeat thread that fires every 15s independently
+        # of how long passes take. This keeps worker_online=true in admin API.
+        self._heartbeat_thread = threading.Thread(
+            target=self._heartbeat_loop, name="harvester-heartbeat",
+            daemon=True,
+        )
+        self._heartbeat_thread.start()
         self._thread.start()
         self._email_thread.start()
         logger.info(
@@ -188,11 +197,32 @@ class HarvesterWorker:
             self._daily_email_quota,
         )
 
+    def _heartbeat_loop(self) -> None:
+        """Dedicated thread that sends heartbeat every 15 seconds."""
+        from app.harvester.control import get_control_store
+        while not self._stop.wait(self._heartbeat_interval_s):
+            try:
+                get_control_store().heartbeat()
+            except Exception:  # noqa: BLE001
+                pass
+
     def stop(self) -> None:
         self._stop.set()
 
     def _run_forever(self) -> None:
-        while not self._stop.wait(self._interval_s):
+        from app.harvester.control import get_control_store
+        first = True
+        while True:
+            if not first:
+                if self._stop.wait(self._interval_s):
+                    break
+            first = False
+            # Heartbeat EVERY iteration — even skipped passes prove the
+            # worker thread is alive, which is what the admin API checks.
+            try:
+                get_control_store().heartbeat()
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 if not self._enabled or self._active_jobs() >= self._max_active:
                     continue
@@ -208,7 +238,17 @@ class HarvesterWorker:
                 logger.exception("harvester phone pass failed — retrying next pass")
 
     def _run_emails_forever(self) -> None:
-        while not self._stop.wait(self._interval_s):
+        from app.harvester.control import get_control_store
+        first = True
+        while True:
+            if not first:
+                if self._stop.wait(self._interval_s):
+                    break
+            first = False
+            try:
+                get_control_store().heartbeat()
+            except Exception:  # noqa: BLE001
+                pass
             try:
                 if not self._enabled or self._active_jobs() >= self._max_active:
                     continue

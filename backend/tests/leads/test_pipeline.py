@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from tests.fixtures.query_fit_support import sourced_company
+
 import json
 from types import SimpleNamespace
 
@@ -37,7 +39,7 @@ def _record(company: str, email: str, domain: str, person: str = "") -> dict:
 
 
 def _fake_discovery(records, status=SourceStatus.SUCCESS):
-    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         return status, list(records), {"pdfs_found": 1, "pdf_urls": ["https://x.example"]}
     return _discover
 
@@ -225,7 +227,7 @@ def test_run_discovery_uses_orchestrator_and_threads_pdf_urls(monkeypatch):
     )
     monkeypatch.setattr(
         "app.leads.pipeline._build_discovery_orchestrator",
-        lambda skip=None, yield_store=None, candidate_store=None: fake_orch,
+        lambda skip=None, yield_store=None, candidate_store=None, cancel=None: fake_orch,
     )
     status, records, meta = run_discovery("roofing", "Texas", 10, skip_pdfs={"https://ph/0.pdf"})
     assert status == SourceStatus.SUCCESS
@@ -255,7 +257,7 @@ def test_run_discovery_empty_sets_honest_reason(monkeypatch):
     )
     monkeypatch.setattr(
         "app.leads.pipeline._build_discovery_orchestrator",
-        lambda skip=None, yield_store=None, candidate_store=None: fake_orch,
+        lambda skip=None, yield_store=None, candidate_store=None, cancel=None: fake_orch,
     )
     status, records, meta = run_discovery("gc", "TX", 10, skip_pdfs=set())
     assert status == SourceStatus.EMPTY
@@ -298,11 +300,11 @@ def test_discovery_generation_fires_when_room(monkeypatch, tmp_path):
     new_dork = '"plan holder roster" {industry} {location} filetype:pdf'
     calls = {"dork": 0, "web": 0}
 
-    def _fake_gen(yield_store, *, candidate_store=None, segment=""):
+    def _fake_gen(yield_store, *, candidate_store=None, cancel=None, segment=""):
         calls["dork"] += 1
         return {"generated": [new_dork], "rejected": [], "reason": ""}
 
-    def _fake_web(yield_store, *, candidate_store=None, segment=""):
+    def _fake_web(yield_store, *, candidate_store=None, cancel=None, segment=""):
         calls["web"] += 1
         # An honest HOLD — the fresh yield store has no trial evidence.
         return {"generated": [], "rejected": [],
@@ -406,7 +408,7 @@ def test_discovery_loops_until_target(monkeypatch):
         [_record("C", "c@z.com", "z.com")],
     ]
 
-    def _sequential(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _sequential(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         return SourceStatus.SUCCESS, list(remaining.pop(0)) if remaining else [], {"pdfs_found": 1, "pdf_urls": [f"https://x.example/p{trade}"]}
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _sequential)
@@ -425,7 +427,7 @@ def test_discovery_loops_until_target(monkeypatch):
 def test_discovery_stops_on_cancel(monkeypatch):
     calls = {"n": 0}
 
-    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         calls["n"] += 1
         return SourceStatus.SUCCESS, [_record("A", "a@x.com", "x.com")], {"pdfs_found": 1, "pdf_urls": ["https://x.example"]}
 
@@ -447,7 +449,7 @@ def test_discovery_passes_advance_to_unseen_pdfs(monkeypatch):
     that un-sticks discovery at one pass's yield)."""
     skips: list[set] = []
 
-    def _advancing(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _advancing(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         skips.append(set(skip_pdfs or ()))
         # Each pass serves a different record from a different PDF.
         url = f"https://planroom/{len(skips)}.pdf"
@@ -468,7 +470,7 @@ def test_discovery_stops_honestly_on_exhaustion(monkeypatch):
     `exhausted` reason instead of grinding through the remaining passes."""
     calls = {"n": 0}
 
-    def _empty(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _empty(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         calls["n"] += 1
         return SourceStatus.EMPTY, [], {"reason": "no_unseen_pdfs"}
 
@@ -490,7 +492,7 @@ def test_pass_log_includes_source_stats(monkeypatch):
     """Each discovery pass records a JSON-safe per-source snapshot in the
     pass_log, so a zero-result job is diagnosable from history (§6) instead
     of only the generic fallback_reason — the Houston zero-result gap."""
-    def _with_stats(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _with_stats(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         return SourceStatus.EMPTY, [], {
             "reason": "search_failed",
             "source_stats": {
@@ -627,7 +629,7 @@ def test_discovery_serves_cache_first_without_searching(monkeypatch, tmp_path):
     ])
 
     # If discovery is called, that means the cache was NOT used — fail.
-    def _should_not_run(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _should_not_run(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         raise AssertionError("live discovery should not run when cache has leads")
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _should_not_run)
@@ -671,7 +673,7 @@ def test_discovery_stocks_surplus_and_refills_from_cache(monkeypatch, tmp_path):
     assert pending.count() == 2
 
     # Second run: cache has 2, so live discovery must NOT run again.
-    def _should_not_run(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _should_not_run(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         raise AssertionError("live discovery should not run when cache has leads")
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _should_not_run)
@@ -719,7 +721,7 @@ def test_discovery_excludes_researched_and_purges_cache(monkeypatch, tmp_path):
     ])
     assert pending.count() == 3
 
-    def _should_not_run(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _should_not_run(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         raise AssertionError("cache should serve entirely without live discovery")
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _should_not_run)
@@ -741,7 +743,7 @@ def test_run_full_scales_passes_with_target_via_ten(monkeypatch):
     """Each discovery pass now draws on THREE lanes and probes website emails,
     so a target needs fewer plan-holder passes: max(5, target//10) — this pins
     the divisor so a target of 100 caps at 10 passes, not the old 20."""
-    def _one_per_pass(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _one_per_pass(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         return SourceStatus.SUCCESS, [_record(f"C{trade}{limit}", "x@z.com", "z.com")], {"pdf_urls": [f"https://ph/{trade}.pdf"]}
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _one_per_pass)
@@ -1145,7 +1147,7 @@ def test_run_full_keeps_gathering_until_working_target(monkeypatch, tmp_path):
 
     calls = {"n": 0}
 
-    def _staged(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _staged(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         calls["n"] += 1
         records = (
             [_record("D1", "dead1@gone.com", "gone.com"),
@@ -1174,7 +1176,7 @@ def test_run_full_keeps_gathering_until_working_target(monkeypatch, tmp_path):
                 )
             return LeadDossier(
                 email=email, domain=domain,
-                company=CompanyProfile(name="Acme", industry="general contractor", location="Texas"),
+                company=sourced_company(name="Acme", industry="general contractor", location="Texas"),
                 person=PersonFindings(name="Jane", role="Owner", bound=True, role_relevance=True),
                 potential_score=8.5, recommendation="contact_now",
             )
@@ -1367,7 +1369,7 @@ def test_discovery_filters_seen_domains_before_probe(monkeypatch):
     import app.leads.pipeline as pipeline
     seen_domains = {"acme.com"}
 
-    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         return SourceStatus.SUCCESS, [
             # acme.com already seen this run -> must be dropped pre-probe.
             {"company_name": "Acme", "website": "https://www.acme.com",
@@ -1384,6 +1386,7 @@ def test_discovery_filters_seen_domains_before_probe(monkeypatch):
     def _spy(records, **kw):
         # Capture which records actually reached conversion (the probe stage).
         reached.append([r.get("website") for r in records])
+        kw["probed_domains"].add("beta.co")
         return ([{"email": "b@beta.co", "domain": "beta.co", "company": "Beta",
                   "person": "", "source_url": "https://beta.co",
                   "trade": "gc"}],  # P2: gc-query serve gate needs the trade
@@ -1412,7 +1415,7 @@ def test_plan_holder_rows_bypass_seen_domains_gate(monkeypatch):
     import app.leads.pipeline as pipeline
     seen_domains = {"acme.com"}
 
-    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         return SourceStatus.SUCCESS, [
             # acme.com ALREADY seen this run — but this is a PLAN-HOLDER row
             # with a real email, so it must still reach conversion (email-level
@@ -1467,7 +1470,7 @@ def test_streaming_relisted_plan_holder_contact_still_researched(monkeypatch, tm
 
     calls = {"n": 0}
 
-    def _staged(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _staged(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         calls["n"] += 1
         if calls["n"] == 1:
             return SourceStatus.SUCCESS, [
@@ -1489,7 +1492,7 @@ def test_streaming_relisted_plan_holder_contact_still_researched(monkeypatch, tm
         def research(self, email, domain, *a, **k):
             return LeadDossier(
                 email=email, domain=domain,
-                company=CompanyProfile(name="Acme", industry="general contractor",
+                company=sourced_company(name="Acme", industry="general contractor",
                                        location="Texas"),
                 person=PersonFindings(name="Jane", role="Owner", bound=True,
                                       role_relevance=True),
@@ -1502,9 +1505,10 @@ def test_streaming_relisted_plan_holder_contact_still_researched(monkeypatch, tm
     query = ResearchQuery(trade="gc", location="Texas", target_emails=2)
     outcome = run_full(query, store=store)
 
-    emails = {e["email"] for e in outcome["results"] if e.get("working")}
+    emails = {e["email"] for e in outcome["results"]}
     # BOTH real contacts of the re-listed firm got researched + persisted.
     assert {"a@acme.com", "a2@acme.com"} <= emails
+    assert outcome["working_leads"] == 1  # two contacts, one qualified company domain
     assert store.get("a@acme.com") is not None
     assert store.get("a2@acme.com") is not None
 
@@ -1518,7 +1522,7 @@ def test_producer_rotates_ai_expanded_trade_variants(monkeypatch, tmp_path):
     store = LeadResearchStore(db_path=str(tmp_path / "leads.db"))
     seen: list[tuple[str, str]] = []
 
-    def _staged(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _staged(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         seen.append((trade, location))
         tag = trade.lower().replace(" ", "")
         return SourceStatus.SUCCESS, [
@@ -1566,7 +1570,7 @@ def test_producer_rotates_ai_expanded_location_variants(monkeypatch, tmp_path):
     store = LeadResearchStore(db_path=str(tmp_path / "leads.db"))
     seen: list[tuple[str, str]] = []
 
-    def _staged(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _staged(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         seen.append((trade, location))
         return SourceStatus.SUCCESS, [
             _record(f"Co {location}", f"c{len(seen)}@{(location or 'x').split()[0].lower()}c.com",
@@ -1620,7 +1624,7 @@ def test_producer_never_loses_literal_location_to_ai_rewrite(monkeypatch, tmp_pa
     store = LeadResearchStore(db_path=str(tmp_path / "leads.db"))
     seen: list[tuple[str, str]] = []
 
-    def _staged(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _staged(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         seen.append((trade, location))
         return SourceStatus.SUCCESS, [
             _record(f"Co {location}", f"c{len(seen)}@x{len(seen)}c.com", f"c{len(seen)}cc.com"),
@@ -1679,7 +1683,7 @@ def test_run_full_stops_on_no_progress_plateau(monkeypatch, tmp_path):
     store = LeadResearchStore(db_path=db)
     calls = {"n": 0}
 
-    def _stale(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _stale(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         calls["n"] += 1
         # Each pass yields a genuinely NEW domain, so Fix A's seen-domain filter
         # never drops it — isolating the plateau guard. Research still skips it.
@@ -1740,7 +1744,7 @@ def test_run_full_emits_expansion_event_with_raw_reply(monkeypatch, tmp_path):
     store = LeadResearchStore(db_path=str(tmp_path / "leads.db"))
     events = []
 
-    def _empty(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _empty(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         return SourceStatus.EMPTY, [], {"pdf_urls": []}
 
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _empty)
@@ -1794,7 +1798,7 @@ def test_run_full_sweep_advances_across_all_locations(monkeypatch, tmp_path):
     store = LeadResearchStore(db_path=str(tmp_path / "leads.db"))
     calls: list[tuple[str, str]] = []
 
-    def _empty(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _empty(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         calls.append((trade, location))
         return SourceStatus.EMPTY, [], {"pdf_urls": []}
 
@@ -1816,8 +1820,9 @@ def test_run_full_sweep_advances_across_all_locations(monkeypatch, tmp_path):
     assert "Comal County TX" in searched_locs    # nor this
     assert calls                                 # the sweep really ran
     # The full surface = every trade × every location — the location index
-    # ADVANCES (2 trades × 3 markets = 6 distinct combos, no repeats).
-    assert len({(t, l) for t, l in calls}) == 3 * 2
+    # ADVANCES (literal + 2 variants × 3 markets = 9 distinct combos).
+    assert {t for t, _ in calls} == {"General Contractors", "GC Builders", "Builders"}
+    assert len({(t, l) for t, l in calls}) == 3 * 3
 
 
 # ---------------------------------------------------------------------------
@@ -1949,7 +1954,7 @@ def test_run_full_budget_cancel_is_an_honest_stop(monkeypatch, tmp_path):
 
     calls = {"n": 0}
 
-    def _staged(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _staged(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         calls["n"] += 1
         return SourceStatus.SUCCESS, [
             _record(f"C{calls['n']}", f"c{calls['n']}@x.com", "x.com"),
@@ -1963,7 +1968,7 @@ def test_run_full_budget_cancel_is_an_honest_stop(monkeypatch, tmp_path):
         def research(self, email, domain, *a, **k):
             return LeadDossier(
                 email=email, domain=domain,
-                company=CompanyProfile(name="Acme", industry="general contractor", location="Texas"),
+                company=sourced_company(name="Acme", industry="general contractor", location="Texas"),
                 person=PersonFindings(name="Jane", role="Owner", bound=True, role_relevance=True),
                 potential_score=8.5, recommendation="contact_now",
             )
@@ -1987,7 +1992,7 @@ def test_run_full_budget_cancel_is_an_honest_stop(monkeypatch, tmp_path):
 
 def _empty_discovery(monkeypatch):
     """No live discovery in these tests — the pending cache is the source."""
-    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None):
+    def _discover(trade, location, limit, skip_pdfs=None, yield_store=None, candidate_store=None, cancel=None):
         return SourceStatus.EMPTY, [], {"pdf_urls": []}
     monkeypatch.setattr("app.leads.pipeline.run_discovery", _discover)
 

@@ -48,11 +48,16 @@ CBP_CSV = SEED_DIR / "cbp_construction_2023.csv"
 #: trade_scope tokens outside the canonical 14 — the two honest specials.
 SCOPE_ALL = "all_trades"
 SCOPE_NONE = "none"
-SCOPE_SPECIALS = frozenset({SCOPE_ALL, SCOPE_NONE})
+SCOPE_SPECIALS = frozenset({SCOPE_ALL, SCOPE_NONE, "contractor_registration",
+                            "construction_registration", "home_improvement_registration",
+                            "public_works_prequalification", "contractor_license", "home_improvement"})
 
 #: known_access hint vocabulary — the prober's 5 paths (store.PROBER_PATHS,
 #: one vocabulary) plus the proven legacy soda/socrata routes.
 ACCESS_PATH_HINTS = frozenset((*PROBER_PATHS, "soda", "socrata", ""))
+BOARD_ACCESS_HINTS = frozenset((*ACCESS_PATH_HINTS, "lookup_only",
+                             "lookup_unverified", "blocked", "paid_list", "no_public_phone",
+                             "lookup_unreachable", "temporarily_unavailable", "unreachable"))
 
 
 class SeedValidationError(ValueError):
@@ -99,7 +104,7 @@ def load_state_boards(path: Path | None = None) -> list[dict[str, str]]:
         if bad:
             raise SeedValidationError(
                 f"{path.name}: {state} trade_scope not in vocabulary: {bad}")
-        if r["known_access"].strip() not in ACCESS_PATH_HINTS:
+        if r["known_access"].strip() not in BOARD_ACCESS_HINTS:
             raise SeedValidationError(
                 f"{path.name}: {state} known_access "
                 f"{r['known_access']!r} not a prober path")
@@ -178,6 +183,7 @@ def seed_registry(store: ScoutStore | None = None) -> dict[str, int]:
                 "priority_rank": int(r["priority_rank"]),
                 "estab": int(r["estab"]),
                 "known_access": r["known_access"],
+                "notes": r["notes"],
                 "sourced_from": "state_license_boards.csv",
             },
         )

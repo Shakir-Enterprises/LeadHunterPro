@@ -21,13 +21,14 @@ stop old mistakes coming back (CLAUDE.md section 12):
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 import httpx
 import openai
 import pytest
 
 from app.ai.base import BaseAIProvider
+from app.ai.deadline_transport import DeadlineTransport
 from app.ai.gateway import AIGateway, make_ai_ask
 from app.ai.manager import AIManager
 from app.ai.providers.registry import (
@@ -64,7 +65,7 @@ _PROVEN_DEEP_MODEL = "agnes-2.5-flash"
 # The hard per-request AI timeout default. Changes to it are deliberate (they
 # trade bounded latency against a slower/hung provider's completion), so a
 # silent drift must fail this test rather than quietly re-blocking leads.
-_PROVEN_DEFAULT_TIMEOUT = 60
+_PROVEN_DEFAULT_TIMEOUT = 180
 
 # Vendor-specific providers that were deleted in favour of the generic one.
 # None of these names may ever resolve again.
@@ -114,7 +115,14 @@ def test_settings_are_read_correctly(monkeypatch, patched_openai) -> None:
         api_key=settings.AI_API_KEY,
         base_url=settings.AI_BASE_URL,
         timeout=settings.AI_TIMEOUT_S,
+        max_retries=0,
+        http_client=ANY,
     )
+    transport_client = patched_openai.call_args.kwargs["http_client"]
+    assert isinstance(transport_client, httpx.Client)
+    assert isinstance(transport_client._transport, DeadlineTransport)
+    assert transport_client._transport.timeout == settings.AI_TIMEOUT_S
+    assert transport_client.follow_redirects is False
     assert provider._model == settings.AI_MODEL
 
 

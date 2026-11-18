@@ -197,12 +197,11 @@ class TestEmailDiscoveryWiring:
             "</html>"
         )
 
-        class _FakeRequests:
-            def get(self, url, timeout=10, headers=None):
-                return _response(html)
+        def fake_public_page(url, timeout=5):
+            return types.SimpleNamespace(ok=True, html=html, url=url)
 
         monkeypatch.setattr(
-            "app.email.email_discovery.requests", _FakeRequests()
+            "app.email.email_discovery.fetch_public_page", fake_public_page
         )
         result = EmailDiscovery().discover("https://acme-contractors.com")
         assert result["emails"] == ["info@acme.com", "john@acme.com"]

@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { Search, ArrowLeft } from "lucide-react";
+import "../styles/account.css";
 
 /**
  * The public Privacy Policy / Terms of Service pages (Phase E6 — Google
@@ -7,13 +8,13 @@ import { Search, ArrowLeft } from "lucide-react";
  * stable URLs). One component, two documents: the content differs but the
  * layout is shared.
  *
- * Every claim here describes what the platform ACTUALLY does — Gmail tokens
- * are encrypted at rest, reply detection reads From/Subject headers only,
- * disconnect deletes tokens, and no data is ever sold. If the backend's
+ * Gmail tokens are encrypted at rest. Reply detection reads metadata;
+ * the correspondence interface also reads messages and modifies labels
+ * on user actions. Disconnect deletes credentials. If the backend's
  * behavior changes, this text must change with it.
  */
 
-const LAST_UPDATED = "September 12, 2026";
+const LAST_UPDATED = "November 11, 2026";
 const CONTACT_EMAIL = "support@leadhuntarpro.online";
 
 type Section = { heading: string; paras: string[]; bullets?: string[] };
@@ -31,27 +32,29 @@ const PRIVACY: Section[] = [
     bullets: [
       "Account data — your username, email address, and a salted hash of your password (the password itself is never stored or recoverable).",
       "Gmail connection data — when you connect a Gmail account, Google sends us OAuth access and refresh tokens, which we store encrypted at rest. We never see or store your Google password.",
+      "SMTP connection data — the sending address, server settings and credentials you provide for a connected SMTP account.",
       "Lead research data — company and contact details (names, roles, public pages) that our pipeline researches from publicly available web sources for the searches you run.",
       "Outreach data — the campaigns you write, which leads were emailed, when, and from which connected account.",
       "Email opens — campaign emails include an invisible 1-pixel tracking image that records when a recipient opened the email (first open time and a count of distinct opens). Repeat views of the same message and the sender's own copy do not inflate the count. Nothing else about the recipient is collected, and the image is served by us, not a third party.",
-      "Reply metadata — to detect who answered you, we read only the From and Subject headers of your inbox. Email bodies are never read, and nothing in your inbox is ever modified or deleted.",
+      "Mailbox data — automatic reply detection reads message metadata. When you open a message in Correspondence, we retrieve its body and attachment details. Opening a message may mark it read; your star, archive, unread and trash actions update its Gmail labels. You can also download attachments and export email addresses.",
       "Activity logs — sign-ins and searches, for security and administration.",
     ],
   },
   {
     heading: "3. How we use your data",
     paras: [
-      "Your data is used only to operate the service for you: researching the leads you ask for, sending the campaigns you write through the Gmail account you connected, detecting replies, and keeping the platform secure. We do not sell, rent, or share your data with advertisers or data brokers. We do not use your Gmail content to train anything.",
+      "Your data is used to operate the service for you: researching requested leads, preparing and sending outreach through a connected Gmail or SMTP account, displaying your Gmail conversations, detecting replies, and keeping the platform secure. We do not sell, rent, or share your data with advertisers or data brokers. We do not use your Gmail content to train anything.",
     ],
   },
   {
     heading: "4. Gmail API use and restricted scopes",
     paras: [
-      "The service requests two Gmail scopes, each for one purpose:",
+      "The service requests these Gmail permissions for its mailbox and outreach features:",
     ],
     bullets: [
       "gmail.send — to send the outreach emails you compose, from your connected account, at the pace you configure.",
-      "gmail.readonly — to read inbox From/Subject headers so a reply can stop your follow-up sequence. It reads nothing else.",
+      "gmail.readonly — to detect replies, display the messages you open, download attachments and export mailbox addresses.",
+      "gmail.modify — to mark opened messages read and apply the star, unread, archive and trash actions you choose.",
       "openid, email, profile — to know which Gmail account was connected. No extra permissions.",
     ],
   },
@@ -75,7 +78,7 @@ const PRIVACY: Section[] = [
   {
     heading: "7. Third parties",
     paras: [
-      "The only third party involved in your email connection is Google (OAuth sign-in and the Gmail API). Lead research uses public web sources. We do not hand your account or Gmail data to anyone else.",
+      "Email connections use Google for Gmail OAuth and mailbox access, or the SMTP provider you configure for sending. Lead research uses public web sources.",
     ],
   },
   {
@@ -90,7 +93,7 @@ const TERMS: Section[] = [
   {
     heading: "1. The service",
     paras: [
-      "LeadHunter Pro provides B2B lead research and email outreach tooling. You provide the search criteria and the email content; the service researches public information and sends emails through the Gmail account you connect.",
+      "LeadHunter Pro provides B2B lead research and email outreach tooling. You provide the search criteria and outreach instructions; the service researches public information and prepares emails for your connected Gmail or SMTP sending account. Gmail users can also read and manage conversations in Correspondence.",
     ],
   },
   {
@@ -135,14 +138,17 @@ function LegalDoc({
   title,
   subtitle,
   sections,
+  embedded = false,
 }: {
   title: string;
   subtitle: string;
   sections: Section[];
+  embedded?: boolean;
 }) {
+  const DocumentContainer = embedded ? "article" : "main";
   return (
-    <div className="min-h-screen bg-[#0B0E14] text-slate-300">
-      <div className="mx-auto max-w-3xl px-6 py-12">
+    <div className="legal-page p-4 sm:p-8">
+      <DocumentContainer className="legal-document">
         <Link
           to="/"
           className="inline-flex items-center gap-1.5 text-[12.5px] text-slate-500 hover:text-slate-300"
@@ -151,16 +157,16 @@ function LegalDoc({
           Back to LeadHunter Pro
         </Link>
 
-        <div className="mt-6 flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 flex items-center justify-center">
+        <div className="legal-brand mt-6 flex items-center gap-2.5">
+          <div className="legal-brand-mark w-9 h-9 rounded-xl flex items-center justify-center">
             <Search className="w-4.5 h-4.5 text-white" strokeWidth={2.5} />
           </div>
-          <span className="text-[15px] font-semibold text-white">
+          <span className="text-[15px] font-semibold">
             LeadHunter <span className="text-indigo-400">Pro</span>
           </span>
         </div>
 
-        <h1 className="mt-8 text-2xl font-semibold text-white">{title}</h1>
+        <h1 className="mt-8 text-2xl font-semibold">{title}</h1>
         <p className="mt-1 text-[13px] text-slate-500">
           {subtitle} · Last updated {LAST_UPDATED}
         </p>
@@ -207,27 +213,29 @@ function LegalDoc({
             </Link>
           </p>
         </div>
-      </div>
+      </DocumentContainer>
     </div>
   );
 }
 
-export function PrivacyPolicy() {
+export function PrivacyPolicy({ embedded = false }: { embedded?: boolean }) {
   return (
     <LegalDoc
       title="Privacy Policy"
       subtitle="What LeadHunter Pro collects, why, and how you delete it"
       sections={PRIVACY}
+      embedded={embedded}
     />
   );
 }
 
-export function TermsOfService() {
+export function TermsOfService({ embedded = false }: { embedded?: boolean }) {
   return (
     <LegalDoc
       title="Terms of Service"
       subtitle="The rules for using LeadHunter Pro"
       sections={TERMS}
+      embedded={embedded}
     />
   );
 }

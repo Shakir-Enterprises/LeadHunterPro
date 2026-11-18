@@ -12,9 +12,10 @@
  * a cleaning spree can never burn a whole market's data.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Trash2, X } from "lucide-react";
 import { Spinner } from "./StatusChip";
+import { DialogSurface } from "./DialogSurface";
 
 export type DeleteReason =
   | "not_our_client"
@@ -62,6 +63,7 @@ export default function DeleteReasonDialog({
   busy,
   onClose,
   onConfirm,
+  error,
 }: {
   /** How many leads this delete covers (1 = single, N = bulk). */
   count: number;
@@ -70,15 +72,18 @@ export default function DeleteReasonDialog({
   onClose: () => void;
   /** Called with the chosen reason — only after a MANDATORY choice. */
   onConfirm: (reason: DeleteReason) => void;
+  error?: string;
 }) {
   const [reason, setReason] = useState<DeleteReason | null>(null);
+  useEffect(() => { if (!count) setReason(null); }, [count]);
 
   if (count === 0) return null;
 
   return (
-    <div
+    <DialogSurface
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-      onClick={busy ? undefined : onClose}
+      onClose={() => { if (!busy) onClose(); }}
+      labelledBy="delete-reason-title"
     >
       <div
         className="w-full max-w-md rounded-2xl border border-white/10 bg-[#11151E] p-5 shadow-2xl"
@@ -86,7 +91,7 @@ export default function DeleteReasonDialog({
       >
         <div className="flex items-start justify-between">
           <div>
-            <h2 className="text-[15px] font-semibold text-white">
+            <h2 id="delete-reason-title" className="text-[15px] font-semibold text-white">
               Delete {count > 1 ? `${count} leads` : "lead"}
             </h2>
             <p className="mt-1 text-[12.5px] text-slate-400">
@@ -94,6 +99,8 @@ export default function DeleteReasonDialog({
             </p>
           </div>
           <button
+            type="button"
+            aria-label="Close delete dialog"
             onClick={onClose}
             disabled={busy}
             className="rounded p-1 text-slate-500 hover:text-slate-200 disabled:opacity-50"
@@ -106,6 +113,8 @@ export default function DeleteReasonDialog({
           {DELETE_REASONS.map((r) => (
             <button
               key={r.slug}
+              type="button"
+              aria-pressed={reason === r.slug}
               onClick={() => setReason(r.slug)}
               disabled={busy}
               className={`rounded-lg border px-3 py-2.5 text-left transition-colors ${
@@ -131,6 +140,7 @@ export default function DeleteReasonDialog({
           ))}
         </div>
 
+        {error && <p role="alert" className="directory-alert">{error}</p>}
         <div className="mt-5 flex items-center justify-end gap-2">
           <button
             onClick={onClose}
@@ -150,6 +160,6 @@ export default function DeleteReasonDialog({
           </button>
         </div>
       </div>
-    </div>
+    </DialogSurface>
   );
 }

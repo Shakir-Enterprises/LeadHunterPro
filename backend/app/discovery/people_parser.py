@@ -42,7 +42,7 @@ from app.engines.lead.lead_models import (
 
 #: Region containers scanned for person cards. ``ul``/``main`` are excluded so
 #: a whole team grid is NOT treated as one region — its ``li`` cards are.
-REGION_TAGS = ("li", "div", "article", "section")
+REGION_TAGS = ("li", "div", "article", "section", "p", "tr", "td")
 
 #: Regions shorter than this are micro-divs (icons, links); longer than this
 #: are whole-page wrappers. Team cards sit comfortably in between.
@@ -325,6 +325,33 @@ class PersonRecord:
 
 
 class PeopleParser:
+    def named_role_people(self, text: str) -> list[tuple[str, str]]:
+        """Count explicit people without walking across another role.
+
+        Composite titles describe one person; a shared card containing two
+        names cannot bind its mailbox to either of them.
+        """
+        matches = sorted(
+            ((m.start(), m.end(), role) for role, pattern in _ROLE_PATTERNS
+             for m in pattern.finditer(text)),
+            key=lambda item: (item[0], -(item[1] - item[0])),
+        )
+        roles: list[tuple[int, int, str]] = []
+        for match in matches:
+            if not roles or match[0] >= roles[-1][1]:
+                roles.append(match)
+        people: dict[str, tuple[str, str]] = {}
+        for index, (start, end, role) in enumerate(roles):
+            lower = roles[index - 1][1] if index else 0
+            upper = roles[index + 1][0] if index + 1 < len(roles) else len(text)
+            preceding = text[lower:start]
+            name = self._find_name_before(preceding, len(preceding), "")
+            if not name:
+                name = self._find_name_after(text[end:upper], 0, "")
+            if name:
+                people.setdefault(name.casefold(), (name, role))
+        return list(people.values())
+
     """Extract decision-makers from a page, binding region emails to each."""
 
     def extract_candidates(
@@ -357,6 +384,7 @@ class PeopleParser:
 
         records: list[PersonRecord] = []
         seen: set[tuple[str, str]] = set()
+        by_identity: dict[tuple[str, str], PersonRecord] = {}
         for text in regions:
             record = self._extract_from_text(
                 text, page_url, company, mailto_by_region.get(text, ())
@@ -365,8 +393,16 @@ class PeopleParser:
                 continue
             key = (record.person.name.lower(), record.person.role.lower())
             if key in seen:
+                # A small name-only paragraph can precede its sibling mailto
+                # link in one bio card. Enrich only when the wider card proves
+                # one named person; a multi-person region stays ambiguous.
+                existing = by_identity[key]
+                if not existing.emails and record.emails and len(self.named_role_people(text)) == 1:
+                    existing.emails = record.emails
+                    existing.region_text = record.region_text
                 continue
             seen.add(key)
+            by_identity[key] = record
             records.append(record)
         return records
 
@@ -383,7 +419,8 @@ class PeopleParser:
             href = anchor.get("href", "").strip()
             if not href.lower().startswith("mailto:"):
                 continue
-            emails = clean_emails(EMAIL_CLEAN_PATTERN.findall(href))
+            from app.email.public_addresses import public_addresses
+            emails = public_addresses(str(anchor))
             if not emails:
                 continue
             parent = anchor.find_parent(REGION_TAGS)

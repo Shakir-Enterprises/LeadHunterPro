@@ -68,10 +68,10 @@ def verified_facts(dossier: LeadDossier) -> list[str]:
     return list(dict.fromkeys(facts))
 
 
-def build_prompt(dossier: LeadDossier) -> str:
+def build_prompt(dossier: LeadDossier, facts: list[str] | None = None) -> str:
     person = dossier.person
     company = dossier.company
-    facts = verified_facts(dossier)
+    facts = verified_facts(dossier) if facts is None else facts
     lines = [
         "You write the OPENING LINE of a short, professional cold email "
         "from an estimating-services company to a construction contractor.",
@@ -192,6 +192,9 @@ def generate_hook(ask: Ask, dossier: LeadDossier) -> str:
     """One AI call -> the cleaned opening line ('' = none). Exceptions
     PROPAGATE: the scheduler decides (best-effort — a failing AI must not
     block the send, but the failure is logged, never swallowed here)."""
+    facts = grounded_hook_facts(dossier)
+    if not facts:
+        return ""
     intelligence = dossier.signal_intelligence or {}
     trigger = intelligence.get("outreach_trigger", {})
     if isinstance(trigger, dict) and trigger.get("strength") in {
@@ -199,10 +202,28 @@ def generate_hook(ask: Ask, dossier: LeadDossier) -> str:
     }:
         wording = trigger.get("wording", "")
         if isinstance(wording, str):
-            approved = clean_hook(wording)
+            approved = validate_hook(wording, dossier)
             if approved:
                 return approved
-    return clean_hook(ask(build_prompt(dossier)))
+    return validate_hook(ask(build_prompt(dossier, facts)), dossier)
+
+
+def grounded_hook_facts(dossier: LeadDossier) -> list[str]:
+    from app.lead_research.grounding import claim_supported
+    return list(dict.fromkeys(
+        item.claim for group in [dossier.company.facts, dossier.person.evidence,
+                                 dossier.intent.evidence, dossier.timing.events]
+        for item in group if item.confidence == "verified" and item.source_url
+        and item.verification_method == "source_text" and claim_supported(item.claim, item.source_quote)
+    ))
+
+
+def validate_hook(text: str, dossier: LeadDossier) -> str:
+    from app.campaigns.email_policy import claim_issues, fact_referenced
+    hook, facts = clean_hook(text), grounded_hook_facts(dossier)
+    if not hook or not facts or claim_issues(hook, "", facts, company_name=dossier.company.name):
+        return ""
+    return hook if any(fact_referenced(hook, fact, dossier.company.name) for fact in facts) else ""
 
 
 def default_ask() -> Ask:

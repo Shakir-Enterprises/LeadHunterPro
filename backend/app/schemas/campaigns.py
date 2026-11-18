@@ -35,8 +35,8 @@ class CampaignCreateIn(BaseModel):
     daily_limit: int = Field(default=30, ge=1, le=200)
     delay_min_s: int = Field(default=180, ge=20, le=3600)
     delay_max_s: int = Field(default=420, ge=20, le=7200)
-    followups: list[FollowupIn] = Field(default_factory=list, max_length=3)
-    """Optional follow-up emails (max 3). Each fires after_days days past
+    followups: list[FollowupIn] = Field(default_factory=list, max_length=2)
+    """Optional follow-up emails (max 2). Each fires after_days days past
     the previous send, and is cancelled the moment the lead replies."""
     """Prepend an AI-written opening line to each first email, built from
     the lead's VERIFIED dossier evidence only (E5)."""
@@ -57,12 +57,19 @@ class CampaignSendOut(BaseModel):
     error: str
     """Which account sent this row (0 = pending / pre-E5)."""
     account_id: int = 0
+    """Captured sender address, or explicitly source-tagged legacy metadata."""
+    sender_email: str = ""
+    sender_name: str = ""
+    sender_provider: str = ""
+    sender_source: str = "unknown"
+    sender_deleted: bool = False
     """First open time from the tracking pixel ('' = never opened)."""
     opened_at: str = ""
     """Total opens recorded (image loads — a signal, not a proof)."""
     opened_count: int = 0
     """When this lead's reply arrived ('' = no reply yet)."""
     replied_at: str = ""
+    template_variant_id: str = ""
 
 
 class FollowupOut(BaseModel):
@@ -105,6 +112,18 @@ class CampaignOut(BaseModel):
     """Resolved addresses for account_ids, primary first (list view only —
     the detail view fills it; single-account callers keep account_email)."""
     account_emails: list[str] = []
+    """Stage breakdown for initial outreach vs follow-up ladder."""
+    step0_sent: int = 0
+    step0_pending: int = 0
+    step0_failed: int = 0
+    step0_skipped: int = 0
+    step0_total: int = 0
+    followup_count: int = 0
+    followup_sent: int = 0
+    followup_pending: int = 0
+    followup_failed: int = 0
+    followup_skipped: int = 0
+    next_followup_at: str = ""
 
 
 class CampaignTestSendIn(BaseModel):
@@ -187,7 +206,7 @@ class CampaignUpdateIn(BaseModel):
     daily_limit: int | None = Field(default=None, ge=1, le=200)
     delay_min_s: int | None = Field(default=None, ge=20, le=3600)
     delay_max_s: int | None = Field(default=None, ge=20, le=7200)
-    followups: list[FollowupIn] | None = Field(default=None, max_length=3)
+    followups: list[FollowupIn] | None = Field(default=None, max_length=2)
     ai_personalize: bool | None = None
     ai_compose: bool | None = None
     ai_signature: str | None = Field(default=None, max_length=2000)

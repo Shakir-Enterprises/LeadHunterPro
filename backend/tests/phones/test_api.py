@@ -89,7 +89,7 @@ def make_user(tmp_stores):
 
     def _make(username: str, category: str = "both", is_admin: bool = False):
         if is_admin:
-            return user_store.ensure_admin(username="root", password="x")
+            return user_store.ensure_admin(username="root", password="Seaside storms after summer!")
         return user_store.create(
             username=username, email=f"{username}@x.com",
             password="secret123", category=category,
